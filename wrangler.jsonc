@@ -1,0 +1,13 @@
+{
+  "name": "soulmate-cod",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2025-01-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "./dist/client", "not_found_handling": "single-page-application", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "soulmate-cod", "database_id": "REMPLACE_PAR_TON_DATABASE_ID", "migrations_dir": "migrations" }
+  ],
+  // Cron en UTC. Maroc = UTC+1 (UTC+0 pendant Ramadan) : ajuste 2 lignes si besoin.
+  "triggers": { "crons": ["*/10 * * * *", "59 22 * * 0"] }
+  // Secrets (jamais dans le code) : wrangler secret put ENCRYPTION_KEY / SESSION_SECRET
+}
