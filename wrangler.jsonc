@@ -8,6 +8,6 @@
     { "binding": "DB", "database_name": "soulmate-cod", "database_id": "1da8dd34-68e3-4694-b522-aa3de2c3700a", "migrations_dir": "migrations" }
   ],
   // Cron en UTC. Maroc = UTC+1 (UTC+0 pendant Ramadan) : ajuste 2 lignes si besoin.
-  "triggers": { "crons": ["*/10 * * * *", "59 22 * * 0"] }
+  "triggers": { "crons": ["*/10 * * * *", "59 22 * * 7"] }
   // Secrets (jamais dans le code) : wrangler secret put ENCRYPTION_KEY / SESSION_SECRET
 }
