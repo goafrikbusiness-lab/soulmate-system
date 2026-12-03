@@ -1,0 +1,187 @@
+import React, { useEffect, useMemo, useState, useCallback } from "react";
+import { api, mad, statusLabel } from "./api.ts";
+
+type P = { me: any; brandId: number; brand: any; go: (p: string) => void; prefill: any; setPrefill: (x: any) => void };
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Casablanca" }).format(new Date());
+const Head = ({ t, s }: { t: string; s: string }) => <div className="head"><div><h1>{t}</h1><span className="sub">{s}</span></div></div>;
+const Tag = ({ st }: { st: string }) => { const [l, c] = statusLabel[st] || [st, ""]; return <span className={"tag " + c}>{l}</span>; };
+const Field = ({ l, children }: { l: string; children: React.ReactNode }) => <div className="f"><label>{l}</label>{children}</div>;
+const items = (j: string) => (JSON.parse(j || "[]") as any[]).map((i) => `${i.code}×${i.qty}`).join(" + ");
+
+// ---------- Nouvelle commande ----------
+export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
+  const blank = () => ({ customer_name: "", phone: "", city: "", city_id: "", address: "", price: "", note: "", agent_id: "", is_exchange: false, open: true, price_reason: "", items: [{ code: "", qty: 1 }, { code: "", qty: 1 }], nonce: crypto.randomUUID() });
+  const [f, setF] = useState<any>(blank());
+  const [cities, setCities] = useState<{ id: string; name: string }[]>([]); const [showSug, setShowSug] = useState(false);
+  const [check, setCheck] = useState<any>(null); const [msg, setMsg] = useState<{ ok?: string; err?: string }>({}); const [rows, setRows] = useState<any[]>([]); const [busy, setBusy] = useState(false);
+  const [stock, setStock] = useState<Record<string, number>>({}); const staff = me.user.role !== "agent"; const [day, setDay] = useState(today());
+  const refresh = useCallback(() => api(`/orders?brand_id=${brandId}&from=${day}&to=${day}`).then(setRows).catch(() => {}), [brandId, day]);
+  useEffect(() => { api(`/cities?brand_id=${brandId}`).then(setCities).catch(() => setCities([])); }, [brandId]);
+  useEffect(() => { if (staff) api(`/stock?brand_id=${brandId}`).then((s) => setStock(Object.fromEntries(s.articles.map((a: any) => [a.code, a.quantity])))).catch(() => {}); }, [brandId]);
+  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { if (prefill) { setF({ ...blank(), ...prefill }); setPrefill(null); } }, [prefill]);
+  const sug = useMemo(() => cities.filter((c) => c.name.toLowerCase().includes(f.city.toLowerCase())).slice(0, 8), [cities, f.city]);
+  const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
+  const submit = async (e: React.FormEvent) => { e.preventDefault(); setMsg({}); setBusy(true);
+    try { const r = await api("/orders", { body: { ...f, brand_id: brandId, price: Number(f.price), items: f.items.filter((i: any) => i.code) } });
+      setMsg({ ok: `Colis créé : ${r.tracking}${r.pending_approval ? " (prix à valider par l'owner)" : ""}` }); setF(blank()); setCheck(null); refresh(); }
+    catch (x: any) { setMsg({ err: x.message }); } setBusy(false); };
+  return <>
+    <Head t="Nouvelle commande" s="Crée le colis chez OzoneExpress et sort les pièces du stock" />
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 22, alignItems: "flex-start" }}>
+      <form className="card" style={{ flex: "1 1 560px", minWidth: 0 }} onSubmit={submit}>
+        {msg.err && <div className="err">{msg.err}</div>}{msg.ok && <div className="okmsg">{msg.ok}</div>}
+        <div className="grid2">
+          <Field l="Nom du client"><input value={f.customer_name} onChange={(e) => set("customer_name", e.target.value)} required /></Field>
+          <Field l="Téléphone"><div className="row" style={{ flexWrap: "nowrap" }}><input inputMode="tel" value={f.phone} onChange={(e) => set("phone", e.target.value)} required />
+            <button type="button" className="btn" onClick={async () => { try { setCheck(await api(`/phone/check?phone=${encodeURIComponent(f.phone)}`)); } catch (x: any) { setCheck({ error: x.message }); } }}>Vérifier</button></div>
+            {check && (check.error ? <span className="tag bad">{check.error}</span> : <span className="tag warn">{check.delivered} livrée(s), {check.returned} retournée(s) chez nous</span>)}</Field>
+          <Field l="Ville (liste OzoneExpress)"><div style={{ position: "relative" }}>
+            <input value={f.city} onChange={(e) => { set("city", e.target.value); set("city_id", ""); setShowSug(true); }} onFocus={() => setShowSug(true)} onBlur={() => setTimeout(() => setShowSug(false), 150)} placeholder="Tape quelques lettres…" required />
+            {showSug && f.city && !f.city_id && <div className="sug">{sug.map((c) => <button type="button" key={c.id} onMouseDown={() => { set("city", c.name); set("city_id", c.id); setShowSug(false); }}>{c.name}</button>)}</div>}
+          </div>{!f.city_id && f.city && <span className="sub">Choisis une ville dans la liste.</span>}</Field>
+          <Field l="Adresse"><textarea rows={3} value={f.address} onChange={(e) => set("address", e.target.value)} required /></Field>
+        </div>
+        <div className="f"><label>Articles</label>{f.items.map((it: any, i: number) => <div key={i} className="row" style={{ flexWrap: "nowrap" }}>
+          <input style={{ flex: 1 }} placeholder="Code article" value={it.code} onChange={(e) => set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, code: e.target.value } : x)))} />
+          <input style={{ width: 90 }} type="number" min={1} value={it.qty} onChange={(e) => set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, qty: Number(e.target.value) } : x)))} />
+          <span style={{ width: 120, fontWeight: 600, color: "var(--ok)" }}>{stock[it.code] !== undefined ? `Stock : ${stock[it.code]}` : ""}</span></div>)}
+          <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => set("items", [...f.items, { code: "", qty: 1 }])}>+ Ligne</button></div>
+        <div className="grid2">
+          <Field l="Prix que le client paie (MAD)"><input type="number" value={f.price} onChange={(e) => set("price", e.target.value)} required /></Field>
+          {staff && <Field l="Agent"><select value={f.agent_id} onChange={(e) => set("agent_id", e.target.value)}><option value="">— moi —</option>{me.agents.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>}
+        </div>
+        {msg.err?.includes("raison") && <div className="warnbox"><b>Prix sous le minimum</b><input placeholder="Raison (échange, remise validée…)" value={f.price_reason} onChange={(e) => set("price_reason", e.target.value)} /></div>}
+        <div className="row"><label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={f.is_exchange} onChange={(e) => set("is_exchange", e.target.checked)} /> Échange (0 commission)</label>
+          <label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={f.open} onChange={(e) => set("open", e.target.checked)} /> Le client peut ouvrir le colis</label></div>
+        <Field l="Note pour le livreur"><input value={f.note} onChange={(e) => set("note", e.target.value)} /></Field>
+        <button className="btn pri" disabled={busy || !f.city_id}>{busy ? "Envoi…" : "Envoyer le colis"}</button>
+      </form>
+    </div>
+    <div className="card"><div className="row"><b>Mes commandes</b><input type="date" style={{ width: "auto" }} value={day} onChange={(e) => setDay(e.target.value)} />
+      <span className="sub">{rows.length} saisies · {rows.filter((r) => r.status === "delivered").length} livrées · {rows.filter((r) => ["returned", "refused", "cancelled", "return_received"].includes(r.status)).length} retournées</span></div>
+      <OrdersTable rows={rows} me={me} onChange={refresh} /></div>
+  </>;
+}
+
+function OrdersTable({ rows, me, onChange }: { rows: any[]; me: any; onChange: () => void }) {
+  const staff = me.user.role !== "agent";
+  return <div className="scroll"><table><thead><tr><th>Tracking</th><th>Client</th><th>Ville</th><th>Articles</th><th>Prix</th><th>Statut</th><th>Agent</th><th>Commission</th><th /></tr></thead><tbody>
+    {rows.map((o) => <tr key={o.id}><td>{o.tracking_code}</td><td>{o.customer_name}<br /><a href={`tel:${o.phone}`}>{o.phone}</a> · <a href={`https://wa.me/212${o.phone?.slice(1)}`}>WhatsApp</a></td><td>{o.city}</td><td>{items(o.items_json)}</td><td>{mad(o.cod_amount)}{!o.price_approved && <span className="tag warn">À valider</span>}</td>
+      <td><Tag st={o.status} />{o.ozon_status_raw && <div className="sub">{o.ozon_status_raw}</div>}</td><td>{o.agent_name}</td><td>{o.commission_amount != null ? mad(o.commission_amount) : "—"}</td>
+      <td>{o.status === "waiting_pickup" && !o.pickup_date && <button className="btn sm" onClick={async () => { if (confirm("Supprimer ce colis ?")) { try { await api(`/orders/${o.id}`, { method: "DELETE" }); onChange(); } catch (x: any) { alert(x.message); } } }}>Supprimer</button>}
+        {staff && ["returned", "refused", "cancelled"].includes(o.status) && <button className="btn sm" onClick={async () => { await api(`/orders/${o.id}/return-received`, { method: "POST", body: {} }); onChange(); }}>Retour reçu</button>}</td></tr>)}
+    {!rows.length && <tr><td colSpan={9} className="sub">Aucune commande sur cette période.</td></tr>}</tbody></table></div>;
+}
+
+// ---------- Suivi ----------
+export function Suivi({ me, brandId, brand }: P) {
+  const [rows, setRows] = useState<any[]>([]); const [q, setQ] = useState(""); const [status, setStatus] = useState(""); const [stuck, setStuck] = useState(false);
+  const load = useCallback(() => api(`/orders?brand_id=${brandId}&q=${encodeURIComponent(q)}&status=${status}${stuck ? `&stuck=${brand?.stuck_days || 5}` : ""}`).then(setRows), [brandId, q, status, stuck]);
+  useEffect(() => { load(); }, [load]);
+  return <><Head t="Suivi des commandes" s="Statut OzoneExpress de chaque colis" />
+    <div className="card"><div className="row"><input style={{ maxWidth: 320 }} placeholder="Tracking, article, nom ou téléphone" value={q} onChange={(e) => setQ(e.target.value)} />
+      <select style={{ width: "auto" }} value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Tous les statuts</option>{Object.entries(statusLabel).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select>
+      <label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={stuck} onChange={(e) => setStuck(e.target.checked)} /> Bloqués</label></div>
+      <OrdersTable rows={rows} me={me} onChange={load} /></div></>;
+}
+
+// ---------- Leads ----------
+const LEAD: Record<string, [string, string]> = { new: ["Nouveau", "warn"], attempt1: ["Tentative 1", ""], attempt2: ["Tentative 2", ""], attempt3: ["Tentative 3", "bad"], callback: ["À rappeler", "warn"], confirmed: ["Confirmé", "ok"], cancelled: ["Annulé", "bad"], unreachable: ["Injoignable", "bad"] };
+export function Leads({ me, brandId, go, setPrefill }: P) {
+  const [rows, setRows] = useState<any[]>([]); const [err, setErr] = useState("");
+  const load = useCallback(() => api(`/leads?brand_id=${brandId}`).then(setRows).catch((x) => setErr(x.message)), [brandId]);
+  useEffect(() => { load(); }, [load]);
+  const act = async (id: number, body: any) => { try { await api(`/leads/${id}/action`, { body }); load(); } catch (x: any) { alert(x.message); } };
+  const confirmLead = (l: any) => { const prods = JSON.parse(l.products_json || "[]"); if (l.needs_product) alert("Produit à choisir : le SKU YouCan ne correspond à aucun article.");
+    setPrefill({ customer_name: l.customer_name, phone: l.phone, address: l.address, city: l.city, price: String(l.price || ""), lead_id: l.id, items: prods.filter((p: any) => p.code).map((p: any) => ({ code: p.code, qty: p.qty })).concat([{ code: "", qty: 1 }]) }); go("new"); };
+  const n = (s: string) => rows.filter((r) => r.status === s).length;
+  return <><Head t="Leads site web" s="Commandes reçues de YouCan à confirmer par téléphone" />
+    {err && <div className="err">{err}</div>}
+    <div className="row"><span className="tag warn">Nouveaux : {n("new")}</span><span className="tag">À rappeler : {n("callback")}</span><span className="tag ok">Confirmés : {n("confirmed")}</span>
+      <span className="tag">Taux de confirmation : {rows.length ? Math.round((n("confirmed") / rows.length) * 100) : 0}%</span></div>
+    <div className="card scroll"><table><thead><tr><th>Reçu</th><th>Client</th><th>Ville</th><th>Produits</th><th>Prix</th><th>Statut</th><th>Agent</th><th>Actions</th></tr></thead><tbody>
+      {rows.map((l) => { const [lab, cls] = LEAD[l.status] || [l.status, ""]; return <tr key={l.id}><td>{l.created_at?.slice(5, 16)}</td><td>{l.customer_name}<br /><a href={`tel:${l.phone}`}>{l.phone}</a> · <a href={`https://wa.me/212${l.phone?.slice(1)}`}>WhatsApp</a></td><td>{l.city}</td>
+        <td>{JSON.parse(l.products_json || "[]").map((p: any) => p.code ? `${p.code}×${p.qty}` : `⚠ ${p.name}`).join(", ")}</td><td>{mad(l.price)}</td>
+        <td><span className={"tag " + cls}>{lab}</span>{l.callback_at && <div className="sub">{l.callback_at}</div>}{l.ozon_status && <div><Tag st={l.ozon_status} /></div>}</td><td>{l.agent_name || <button className="btn sm" onClick={() => act(l.id, { action: "claim" })}>Prendre</button>}</td>
+        <td><div className="row">{!["confirmed"].includes(l.status) && <>
+          <button className="btn sm pri" onClick={() => confirmLead(l)}>Confirmer → colis</button>
+          <button className="btn sm" onClick={() => act(l.id, { action: "attempt" })}>Pas de réponse</button>
+          <button className="btn sm" onClick={() => { const d = prompt("Rappel (AAAA-MM-JJ HH:MM)"); if (d) act(l.id, { action: "callback", callback_at: d }); }}>Rappeler</button>
+          <button className="btn sm" onClick={() => { const m = prompt("Motif d'annulation"); if (m) act(l.id, { action: "cancel", note: m }); }}>Annuler</button></>}
+          {["cancelled", "unreachable"].includes(l.status) && <button className="btn sm" onClick={() => act(l.id, { action: "reopen" })}>Rouvrir</button>}</div></td></tr>; })}
+      {!rows.length && <tr><td colSpan={8} className="sub">Aucun lead pour l'instant. Branche le webhook YouCan dans Paramètres.</td></tr>}</tbody></table></div></>;
+}
+
+// ---------- Stock ----------
+const SC: Record<string, string> = { Healthy: "ok", Low: "warn", Critical: "bad", "Out of stock": "bad", "Slow-moving": "", "Not selling": "" };
+export function Stock({ brandId }: P) {
+  const [d, setD] = useState<any>({ articles: [], log: [] }); const [from, setFrom] = useState(today()); const [to, setTo] = useState(today()); const [q, setQ] = useState(""); const [style, setStyle] = useState("");
+  const load = useCallback(() => api(`/stock?brand_id=${brandId}&from=${from}&to=${to}`).then(setD).catch(() => {}), [brandId, from, to]);
+  useEffect(() => { load(); }, [load]);
+  const styles = useMemo(() => { const m: Record<string, number> = {}; d.articles.forEach((a: any) => (m[a.style] = (m[a.style] || 0) + a.quantity)); return m; }, [d]);
+  const adj = async (a: any, mode: string) => { const v = prompt(mode === "set" ? "Total réel compté" : "Quantité"); if (v == null) return; const note = prompt("Note (optionnel)") || ""; try { await api(`/articles/${a.id}/stock`, { body: { mode, qty: Number(v), note } }); load(); } catch (x: any) { alert(x.message); } };
+  const rows = d.articles.filter((a: any) => (!style || a.style === style) && (!q || (a.code + a.style).toLowerCase().includes(q.toLowerCase())));
+  return <><Head t="Vue du stock" s="Pièces par article, vitesse de vente et jours restants" />
+    <div className="row">{Object.entries(styles).map(([s, n]) => <button key={s} className={"btn sm" + (style === s ? " pri" : "")} onClick={() => setStyle(style === s ? "" : s)}>{s} : {n as number}</button>)}</div>
+    <div className="row"><input type="date" style={{ width: "auto" }} value={from} onChange={(e) => setFrom(e.target.value)} /><input type="date" style={{ width: "auto" }} value={to} onChange={(e) => setTo(e.target.value)} />
+      <input style={{ maxWidth: 260 }} placeholder="Style ou code" value={q} onChange={(e) => setQ(e.target.value)} />
+      <button className="btn" onClick={async () => { const code = prompt("Code (ex. K4-NOIR)"); if (!code) return; const style = prompt("Style") || ""; const colour = prompt("Couleur") || ""; const quantity = Number(prompt("Quantité de départ") || 0); try { await api("/articles", { body: { brand_id: brandId, code, style, colour, quantity } }); load(); } catch (x: any) { alert(x.message); } }}>+ Article</button></div>
+    <div className="card scroll"><table><thead><tr><th>Style</th><th>Couleur</th><th>Code</th><th>Qté</th><th>Entrées</th><th>Sorties</th><th>Jours restants</th><th>Statut</th><th>À commander</th><th /></tr></thead><tbody>
+      {rows.map((a: any) => <tr key={a.id}><td>{a.style}</td><td>{a.colour}</td><td>{a.code}</td><td><b>{a.quantity}</b></td><td>+{a.in_range}</td><td>−{a.out_range}</td>
+        <td>{a.daysLeft == null ? "—" : a.daysLeft > 365 ? "365j+" : Math.round(a.daysLeft) + " j"}</td><td><span className={"tag " + (SC[a.status] || "")}>{a.status}</span></td><td>{a.restock}</td>
+        <td><div className="row"><button className="btn sm" onClick={() => adj(a, "add")}>+ Ajouter</button><button className="btn sm" onClick={() => adj(a, "remove")}>− Retirer</button><button className="btn sm" onClick={() => adj(a, "set")}>Fixer</button></div></td></tr>)}</tbody></table></div>
+    <div className="card scroll"><b>Journal des mouvements</b><table><thead><tr><th>Date</th><th>Article</th><th>Type</th><th>Qté</th><th>Solde</th><th>Note</th></tr></thead><tbody>
+      {d.log.map((m: any) => <tr key={m.id}><td>{m.movement_date}</td><td>{m.code}</td><td>{m.type}</td><td>{m.quantity_delta > 0 ? "+" : ""}{m.quantity_delta}</td><td>{m.balance_after}</td><td>{m.note}</td></tr>)}</tbody></table></div></>;
+}
+
+// ---------- Bon de livraison ----------
+export function BonLivraison({ brandId }: P) {
+  const [d, setD] = useState<any>({ pending: [], history: [] }); const [sel, setSel] = useState<number[]>([]); const [res, setRes] = useState<any>(null); const [err, setErr] = useState("");
+  const load = () => api(`/delivery-notes?brand_id=${brandId}`).then(setD).catch(() => {}); useEffect(() => { load(); }, [brandId]);
+  return <><Head t="Bon de livraison" s="Regroupe les colis à ramasser et imprime les étiquettes" />{err && <div className="err">{err}</div>}
+    {res && <div className="okmsg">BL {res.ref} créé — <a href={res.pdf} target="_blank">BL PDF</a> · <a href={res.tickets} target="_blank">Étiquettes</a> · <a href={res.tickets4} target="_blank">Étiquettes 4/page</a></div>}
+    <div className="card scroll"><div className="row"><button className="btn" onClick={() => setSel(sel.length === d.pending.length ? [] : d.pending.map((o: any) => o.id))}>Tout sélectionner</button>
+      <button className="btn pri" disabled={!sel.length} onClick={async () => { setErr(""); try { setRes(await api("/delivery-notes", { body: { brand_id: brandId, order_ids: sel } })); setSel([]); load(); } catch (x: any) { setErr(x.message); } }}>Créer le bon de livraison ({sel.length})</button></div>
+      <table><thead><tr><th /><th>Tracking</th><th>Client</th><th>Ville</th><th>Articles</th><th>Prix</th></tr></thead><tbody>
+        {d.pending.map((o: any) => <tr key={o.id}><td><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={sel.includes(o.id)} onChange={(e) => setSel(e.target.checked ? [...sel, o.id] : sel.filter((x) => x !== o.id))} /></td><td>{o.tracking_code}</td><td>{o.customer_name}</td><td>{o.city}</td><td>{items(o.items_json)}</td><td>{mad(o.cod_amount)}</td></tr>)}</tbody></table></div>
+    <div className="card scroll"><b>Historique</b><table><thead><tr><th>Réf</th><th>Date</th><th>Colis</th><th>Liens</th></tr></thead><tbody>{d.history.map((h: any) => <tr key={h.ref}><td>{h.ref}</td><td>{h.created_at?.slice(0, 16)}</td><td>{JSON.parse(h.tracking_codes).length}</td>
+      <td><a href={`https://client.ozoneexpress.ma/pdf-delivery-note?dn-ref=${h.ref}`} target="_blank">BL</a> · <a href={`https://client.ozoneexpress.ma/pdf-delivery-note-tickets?dn-ref=${h.ref}`} target="_blank">Étiquettes</a></td></tr>)}</tbody></table></div></>;
+}
+
+// ---------- Rapport hebdo ----------
+export function Weekly({ me, brandId }: P) {
+  const [week, setWeek] = useState(today()); const [d, setD] = useState<any>({ rows: [] });
+  useEffect(() => { api(`/weekly?brand_id=${brandId}&week_start=${week}`).then(setD).catch(() => {}); }, [brandId, week]);
+  const owner = me.user.role === "owner"; const sum = (k: string) => d.rows.reduce((s: number, r: any) => s + (r[k] || 0), 0);
+  return <><Head t="Rapport hebdomadaire" s="Confirmées Dim→Sam · livrées et retournées Lun→Dim suivant" />
+    <div className="row"><input type="date" style={{ width: "auto" }} value={week} onChange={(e) => setWeek(e.target.value)} /><span className="sub">Semaine du {d.week_start}{d.frozen ? " · figée" : " · en cours"}</span></div>
+    <div className="card scroll"><table><thead><tr><th>Agent</th><th>Confirmées</th><th>Livrées</th><th>Retournées</th><th>En route</th><th>Taux</th><th>Commission</th><th>Bonus équipe</th><th>Salaire</th><th>Total</th>{owner && <><th>Pub (TTC)</th><th>CPA</th></>}</tr></thead><tbody>
+      {d.rows.map((r: any) => <tr key={r.agent_id}><td>{r.agent}</td><td>{r.confirmed}</td><td>{r.delivered}</td><td>{r.returned}</td><td>{r.on_the_way}</td><td>{r.rate}%</td><td>{mad(r.commission)}</td><td>{mad(r.team_bonus)}</td><td>{mad(r.salary)}</td><td><b>{mad(r.total)}</b></td>{owner && <><td>{mad(r.ad_spend)}</td><td>{mad(r.cpa)}</td></>}</tr>)}
+      {me.user.role !== "agent" && <tr><td><b>Total</b></td><td>{sum("confirmed")}</td><td>{sum("delivered")}</td><td>{sum("returned")}</td><td>{sum("on_the_way")}</td><td /><td>{mad(sum("commission"))}</td><td>{mad(sum("team_bonus"))}</td><td>{mad(sum("salary"))}</td><td><b>{mad(sum("total"))}</b></td></tr>}</tbody></table></div></>;
+}
+
+// ---------- Paramètres ----------
+export function Settings({ brandId }: P) {
+  const [s, setS] = useState<any>(null); const [msg, setMsg] = useState(""); const [key, setKey] = useState(""); const [yt, setYt] = useState("");
+  const load = () => api(`/settings/${brandId}`).then(setS); useEffect(() => { load(); }, [brandId]);
+  if (!s) return null; const set = (k: string, v: any) => setS({ ...s, [k]: v });
+  const save = async (extra: any = {}) => { await api(`/settings/${brandId}`, { method: "PUT", body: { ...s, ozon_api_key: key || undefined, youcan_token: yt || undefined, ...extra } }); setKey(""); setYt(""); setMsg("Enregistré"); load(); };
+  const hook = `${location.origin}/api/leads/webhook?token=${s.webhook_token}`;
+  return <><Head t="Paramètres" s="Marque, OzoneExpress et YouCan" />{msg && <div className="okmsg">{msg}</div>}
+    <div className="card"><div className="grid2">
+      <Field l="Nom de la marque"><input value={s.name || ""} onChange={(e) => set("name", e.target.value)} /></Field>
+      <Field l="OzoneExpress — Customer ID"><input value={s.ozon_customer_id || ""} onChange={(e) => set("ozon_customer_id", e.target.value)} /></Field>
+      <Field l={`OzoneExpress — Clé API ${s.has_ozon_key ? "(déjà enregistrée)" : ""}`}><input type="password" placeholder="Colle la clé ici" value={key} onChange={(e) => setKey(e.target.value)} /></Field>
+      <Field l="URL API"><input value={s.ozon_api_url || ""} onChange={(e) => set("ozon_api_url", e.target.value)} /></Field>
+      <Field l="Frais de livraison par défaut (MAD)"><input type="number" value={s.default_delivery_fee ?? 0} onChange={(e) => set("default_delivery_fee", Number(e.target.value))} /></Field>
+      <Field l="Frais de retour par défaut (MAD)"><input type="number" value={s.default_return_fee ?? 0} onChange={(e) => set("default_return_fee", Number(e.target.value))} /></Field>
+      <Field l="Commission (% du prix payé)"><input type="number" value={s.commission_pct ?? 0} onChange={(e) => set("commission_pct", Number(e.target.value))} /></Field>
+      <Field l="Bonus chef d'équipe (MAD / colis)"><input type="number" value={s.tl_bonus ?? 0} onChange={(e) => set("tl_bonus", Number(e.target.value))} /></Field>
+      <Field l="Seuil stock bas (jours)"><input type="number" value={s.low_stock_days ?? 7} onChange={(e) => set("low_stock_days", Number(e.target.value))} /></Field>
+      <Field l="Colis bloqué après (jours)"><input type="number" value={s.stuck_days ?? 5} onChange={(e) => set("stuck_days", Number(e.target.value))} /></Field>
+      <Field l={`YouCan — Token ${s.has_youcan_token ? "(déjà enregistré)" : ""}`}><input type="password" value={yt} onChange={(e) => setYt(e.target.value)} /></Field>
+      <Field l="Webhook YouCan (à copier dans YouCan)"><input readOnly value={hook} onFocus={(e) => e.target.select()} /></Field></div>
+      <label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={!!s.order_moves_stock} onChange={(e) => set("order_moves_stock", e.target.checked ? 1 : 0)} /> « Nouvelle commande » sort le stock</label>
+      <div className="row"><button className="btn pri" onClick={() => save()}>Enregistrer</button><button className="btn" onClick={() => confirm("Régénérer le token ? L'ancien webhook cessera de marcher.") && save({ regenerate_webhook: true })}>Régénérer le token webhook</button></div></div></>;
+}
