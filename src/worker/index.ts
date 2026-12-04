@@ -233,6 +233,7 @@ app.delete("/api/articles/:id", needStaff, async (c) => { // masqué, jamais eff
 
 // ---------- Leads YouCan ----------
 async function saveLead(env: Env, brandId: number, p: any) {
+    p = p.data ?? p; // YouCan kaysift la commande wst "data"
   // ⚠ À VÉRIFIER avec la doc YouCan (developer.youcan.shop) : noms des champs du payload.
   const ext = String(p.id ?? p.order_id ?? p.ref ?? ""); if (!ext) return;
   const cust = p.customer ?? p.shipping ?? {};
