@@ -233,6 +233,7 @@ app.delete("/api/articles/:id", needStaff, async (c) => { // masqué, jamais eff
 
 // ---------- Leads YouCan ----------
 async function saveLead(env: Env, brandId: number, p: any) {
+  p = p.data ?? p; // YouCan envoie la commande dans "data"
   // ⚠ À VÉRIFIER avec la doc YouCan (developer.youcan.shop) : noms des champs du payload.
   const ext = String(p.id ?? p.order_id ?? p.ref ?? ""); if (!ext) return;
   const cust = p.customer ?? p.shipping ?? {};
@@ -365,6 +366,30 @@ app.post("/api/daily-report", needStaff, async (c) => {
   const b = await c.req.json(); if (!brandOk(c.get("user"), b.brand_id)) return c.json({ error: "Non autorisé" }, 403);
   await c.env.DB.prepare("INSERT INTO daily_reports (brand_id,agent_id,date,ad_spend,notes) VALUES (?,?,?,?,?) ON CONFLICT(brand_id,agent_id,date) DO UPDATE SET ad_spend=excluded.ad_spend, notes=excluded.notes").bind(b.brand_id, b.agent_id, b.date, b.ad_spend, b.notes ?? null).run();
   return c.json({ ok: true });
+});
+
+// ---------- Connexion YouCan : abonne le webhook des nouvelles commandes ----------
+app.get("/api/youcan/connect", needOwner, async (c) => {
+  const env = c.env as any, brandId = Number(c.req.query("brand_id") || 1), state = `${brandId}.${randomToken()}`;
+  setCookie(c, "yc_state", state, { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 600 });
+  const q = new URLSearchParams({ client_id: env.YOUCAN_CLIENT_ID, redirect_uri: `${new URL(c.req.url).origin}/api/youcan/callback`, response_type: "code", state });
+  q.append("scope[]", "read-orders"); q.append("scope[]", "edit-rest-hooks");
+  return c.redirect(`https://seller-area.youcan.shop/admin/oauth/authorize?${q}`);
+});
+app.get("/api/youcan/callback", needOwner, async (c) => {
+  const env = c.env as any, origin = new URL(c.req.url).origin, { code, state } = c.req.query();
+  if (!code || !state || state !== getCookie(c, "yc_state")) return c.text("Connexion refusée ou expirée, recommence.", 400);
+  const brand = await c.env.DB.prepare("SELECT webhook_token FROM brands WHERE id=?").bind(Number(state.split(".")[0])).first<any>();
+  if (!brand) return c.text("Marque introuvable", 404);
+  const t = await fetch("https://api.youcan.shop/oauth/token", { method: "POST", headers: { Accept: "application/json" },
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: env.YOUCAN_CLIENT_ID, client_secret: env.YOUCAN_CLIENT_SECRET, redirect_uri: `${origin}/api/youcan/callback`, code }) });
+  const tok: any = await t.json().catch(() => ({}));
+  if (!tok.access_token) return c.text(`YouCan a refusé le token (${t.status})`, 502);
+  const s = await fetch("https://api.youcan.shop/resthooks/subscribe", { method: "POST",
+    headers: { Authorization: `Bearer ${tok.access_token}`, "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ event: "order.created", target_url: `${origin}/api/leads/webhook?token=${encodeURIComponent(brand.webhook_token)}` }) });
+  if (!s.ok) return c.text(`Abonnement refusé (${s.status}) : ${(await s.text()).slice(0, 300)}`, 502);
+  return c.text("YouCan connecté. Fais une commande test et regarde Leads site web.");
 });
 
 export default {
