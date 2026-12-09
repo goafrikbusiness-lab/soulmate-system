@@ -38,7 +38,8 @@ app.post("/api/leads/webhook", async (c) => {
   if (!brand) return c.json({ error: "forbidden" }, 403);
   const ct = c.req.header("content-type") || "";
   const body: any = ct.includes("json") ? await c.req.json().catch(() => ({})) : Object.fromEntries((await c.req.formData()).entries());
-  c.executionCtx.waitUntil(saveLead(c.env, brand.id, body)); // répondre 200 tout de suite, traiter après
+  await c.env.DB.prepare("INSERT INTO app_settings (key,value) VALUES ('last_webhook',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(new Date().toISOString() + " " + JSON.stringify(body).slice(0, 3000)).run();
+  c.executionCtx.waitUntil(saveLead(c.env, brand.id, body).catch(async (e) => { await c.env.DB.prepare("INSERT INTO app_settings (key,value) VALUES ('last_webhook_error',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(e)).run(); }));
   return c.json({ ok: true });
 });
 
