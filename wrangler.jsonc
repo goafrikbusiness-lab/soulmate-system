@@ -8,6 +8,8 @@
     { "binding": "DB", "database_name": "soulmate-cod", "database_id": "1da8dd34-68e3-4694-b522-aa3de2c3700a", "migrations_dir": "migrations" }
   ],
   // Cron en UTC. Maroc = UTC+1 (UTC+0 pendant Ramadan) : ajuste 2 lignes si besoin.
-  "triggers": { "crons": ["*/10 * * * *", "59 22 * * 7"] }
+  // Sync Ozon toutes les 10 min · statuts vers YouCan 5 min après · gel hebdo dimanche 23:59 (Maroc).
+  // Jours Cloudflare : 1 = dimanche … 7 = samedi => on écrit SUN. Garder les mêmes textes que dans src/worker/index.ts.
+  "triggers": { "crons": ["*/10 * * * *", "5-59/10 * * * *", "59 22 * * SUN"] }
   // Secrets (jamais dans le code) : wrangler secret put ENCRYPTION_KEY / SESSION_SECRET
 }

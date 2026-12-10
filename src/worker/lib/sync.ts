@@ -1,6 +1,7 @@
 import { mapOzonStatus, isReturnLike, commissionFor, todayMA, weekStartSunday, weekRanges, deliveryRate } from "./rules.ts";
 import { ozonCall, deepFind } from "./ozon.ts";
 import { receiveReturn } from "./stock.ts";
+import { enqueueYoucan } from "./youcan.ts";
 
 const dayOf = (s?: string) => (s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : undefined);
 
@@ -28,6 +29,7 @@ export async function syncOzon(env: Env) {
     const ret = isReturnLike(st) && !o.returned_at ? (find(isReturnLike)?.d ?? today) : undefined;
     await env.DB.prepare("UPDATE orders SET status=?, ozon_status_raw=?, status_changed_at=?, ozon_history_json=?, delivery_date=COALESCE(?,delivery_date), returned_at=COALESCE(returned_at,?) WHERE id=?")
       .bind(st === "return_received" ? o.status : st, raw, new Date().toISOString(), JSON.stringify(history), delivered ?? null, ret ?? null, o.id).run();
+    if (st !== o.status && o.youcan_order_id) await enqueueYoucan(env.DB, o.brand_id, o.youcan_order_id, st === "return_received" ? "returned" : st, o.tracking_code);
     if (st === "delivered") await onDelivered(env, o);
     if (st === "return_received") await receiveReturn(env.DB, o.id, today);
   }
