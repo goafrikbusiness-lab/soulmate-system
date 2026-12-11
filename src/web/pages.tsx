@@ -163,10 +163,10 @@ export function Weekly({ me, brandId }: P) {
 
 // ---------- Paramètres ----------
 export function Settings({ brandId }: P) {
-  const [s, setS] = useState<any>(null); const [msg, setMsg] = useState(""); const [key, setKey] = useState(""); const [yt, setYt] = useState("");
+  const [s, setS] = useState<any>(null); const [msg, setMsg] = useState(location.search.includes("youcan=connected") ? "YouCan connecté. Fais une commande test sur le store et regarde « Leads site web »." : ""); const [key, setKey] = useState("");
   const load = () => api(`/settings/${brandId}`).then(setS); useEffect(() => { load(); }, [brandId]);
   if (!s) return null; const set = (k: string, v: any) => setS({ ...s, [k]: v });
-  const save = async (extra: any = {}) => { await api(`/settings/${brandId}`, { method: "PUT", body: { ...s, ozon_api_key: key || undefined, youcan_token: yt || undefined, ...extra } }); setKey(""); setYt(""); setMsg("Enregistré"); load(); };
+  const save = async (extra: any = {}) => { await api(`/settings/${brandId}`, { method: "PUT", body: { ...s, ozon_api_key: key || undefined, ...extra } }); setKey(""); setMsg("Enregistré"); load(); };
   const hook = `${location.origin}/api/leads/webhook?token=${s.webhook_token}`;
   return <><Head t="Paramètres" s="Marque, OzoneExpress et YouCan" />{msg && <div className="okmsg">{msg}</div>}
     <div className="card"><div className="grid2">
@@ -180,8 +180,23 @@ export function Settings({ brandId }: P) {
       <Field l="Bonus chef d'équipe (MAD / colis)"><input type="number" value={s.tl_bonus ?? 0} onChange={(e) => set("tl_bonus", Number(e.target.value))} /></Field>
       <Field l="Seuil stock bas (jours)"><input type="number" value={s.low_stock_days ?? 7} onChange={(e) => set("low_stock_days", Number(e.target.value))} /></Field>
       <Field l="Colis bloqué après (jours)"><input type="number" value={s.stuck_days ?? 5} onChange={(e) => set("stuck_days", Number(e.target.value))} /></Field>
-      <Field l={`YouCan — Token ${s.has_youcan_token ? "(déjà enregistré)" : ""}`}><input type="password" value={yt} onChange={(e) => setYt(e.target.value)} /></Field>
-      <Field l="Webhook YouCan (à copier dans YouCan)"><input readOnly value={hook} onFocus={(e) => e.target.select()} /></Field></div>
+      </div>
       <label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={!!s.order_moves_stock} onChange={(e) => set("order_moves_stock", e.target.checked ? 1 : 0)} /> « Nouvelle commande » sort le stock</label>
-      <div className="row"><button className="btn pri" onClick={() => save()}>Enregistrer</button><button className="btn" onClick={() => confirm("Régénérer le token ? L'ancien webhook cessera de marcher.") && save({ regenerate_webhook: true })}>Régénérer le token webhook</button></div></div></>;
+      <div className="row"><button className="btn pri" onClick={() => save()}>Enregistrer</button><button className="btn" onClick={() => confirm("Régénérer le token ? L'ancien webhook cessera de marcher (reconnecte YouCan ensuite).") && save({ regenerate_webhook: true })}>Régénérer le token webhook</button></div></div>
+    <YoucanCard s={s} brandId={brandId} hook={hook} reload={load} /></>;
+}
+
+function YoucanCard({ s, brandId, hook, reload }: { s: any; brandId: number; hook: string; reload: () => void }) {
+  const q = s.youcan_queue || {}, d = s.youcan_diag || {};
+  const exp = s.youcan_expires_at ? new Date(s.youcan_expires_at).toLocaleDateString("fr-MA") : null;
+  return <div className="card"><h2 style={{ marginTop: 0 }}>YouCan</h2>
+    {!s.youcan_client_ready && <div className="err">Il manque YOUCAN_CLIENT_ID / YOUCAN_CLIENT_SECRET côté Cloudflare (voir README, section YouCan).</div>}
+    <p>{s.youcan_connected ? <><b style={{ color: "var(--ok)" }}>Connecté</b>{exp && <> · token valable jusqu'au {exp} (renouvelé automatiquement)</>}</> : <b>Pas encore connecté</b>}</p>
+    <p className="sub">Chaque nouvelle commande YouCan arrive dans « Leads site web ». Quand tu crées le colis, puis à chaque changement Ozon (en route, livré, retour), le statut est renvoyé à YouCan.</p>
+    <div className="row"><a className="btn pri" href={`/api/youcan/connect?brand_id=${brandId}`}>{s.youcan_connected ? "Reconnecter YouCan" : "Connecter YouCan"}</a><button className="btn" onClick={reload}>Actualiser</button></div>
+    <p className="sub">Statuts à envoyer : {q.pending ?? 0} en attente · {q.failed ?? 0} en échec{q.last_error && <> — dernière erreur ({q.last_error.kind} {q.last_error.value}) : {q.last_error.last_error}</>}</p>
+    <details><summary>Diagnostic</summary>
+      <Field l="Webhook (déjà branché par « Connecter YouCan » ; à copier seulement pour un branchement manuel)"><input readOnly value={hook} onFocus={(e) => e.target.select()} /></Field>
+      <pre style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>{["last_webhook", "last_webhook_error", "youcan_fetch_error", "youcan_signature_mismatch"].filter((k) => d[k]).map((k) => `${k} : ${d[k]}`).join("\n\n") || "Aucun webhook reçu pour l'instant."}</pre>
+    </details></div>;
 }

@@ -23,6 +23,20 @@ PDF hebdo WhatsApp, sync YouCan par API (le webhook suffit pour démarrer), Comb
 7. Déploiement auto : dans GitHub → Settings → Secrets, ajoute `CLOUDFLARE_API_TOKEN` (modèle « Edit Cloudflare Workers ») et `CLOUDFLARE_ACCOUNT_ID`. Chaque push sur `main` redéploie (`.github/workflows/deploy.yml`).
 8. Ouvre le site → « Première installation ? » pour créer le compte owner, puis Paramètres : Customer ID + clé Ozon, webhook YouCan.
 
+## YouCan (store Soulmate ↔ app COD)
+Ce que ça fait :
+- Nouvelle commande sur le store → webhook `order.created` → l'app relit la commande complète par l'API (nom, téléphone, ville, adresse, SKU) → elle apparaît dans **Leads site web**. Les SKU YouCan doivent être identiques aux codes articles, sinon le lead est marqué « produit à choisir ».
+- Retour des statuts vers YouCan (file `youcan_updates`, envoyée par le cron 5 min après chaque sync Ozon) :
+  colis créé → livraison « processing » · ramassé/en route → « shipped » · livré → commande « fulfilled » (avec le n° de suivi Ozon) + paiement « paid » · retour/refus/annulé → livraison « canceled » · lead annulé au téléphone → commande « canceled-by-seller ».
+  Pour changer ces règles : `YOUCAN_STATUS_MAP` dans `src/worker/lib/youcan.ts`.
+
+Mise en place (une seule fois) :
+1. YouCan Partners → ton app → **Redirect URL** = `https://TON-DOMAINE/api/youcan/callback` (le domaine exact du worker).
+2. `npx wrangler secret put YOUCAN_CLIENT_ID` puis `npx wrangler secret put YOUCAN_CLIENT_SECRET` (valeurs de l'app Partners).
+3. `npm run db:migrate:remote` (ajoute `0003_youcan.sql`) puis `npm run deploy`.
+4. Dans l'app : Paramètres → carte **YouCan** → « Connecter YouCan » → accepter sur YouCan (droits : lire/modifier les commandes, webhooks).
+5. Fais une commande test sur le store. Si rien n'arrive : Paramètres → YouCan → Diagnostic (dernier webhook reçu + erreurs).
+
 Local : copie `.dev.vars.example` en `.dev.vars`, `npm run db:migrate:local`, `npm run dev`. Tests des règles : `npm test`.
 
 ## À savoir

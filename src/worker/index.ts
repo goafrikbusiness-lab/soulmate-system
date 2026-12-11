@@ -5,6 +5,7 @@ import { normalizePhone, todayMA, weekStartSunday, weekRanges, deliveryRate, sto
 import { ozonCall, ozonCities, deepFind } from "./lib/ozon.ts";
 import { reserve, release, movement, receiveReturn, type Line } from "./lib/stock.ts";
 import { syncOzon, freezeWeek } from "./lib/sync.ts";
+import { getToken, fetchOrder, parseOrder, signatureOk, saveTokens, enqueueYoucan, processYoucanQueue } from "./lib/youcan.ts";
 
 type U = { id: number; name: string; role: "owner" | "admin" | "office" | "agent"; brands: number[] };
 const app = new Hono<{ Bindings: Env; Variables: { user: U } }>();
@@ -36,12 +37,20 @@ app.post("/api/leads/webhook", async (c) => {
   const token = c.req.query("token") || c.req.header("X-Webhook-Token");
   const brand = token ? await c.env.DB.prepare("SELECT id FROM brands WHERE webhook_token=?").bind(token).first<any>() : null;
   if (!brand) return c.json({ error: "forbidden" }, 403);
-  const ct = c.req.header("content-type") || "";
-  const body: any = ct.includes("json") ? await c.req.json().catch(() => ({})) : Object.fromEntries((await c.req.formData()).entries());
-  await c.env.DB.prepare("INSERT INTO app_settings (key,value) VALUES ('last_webhook',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(new Date().toISOString() + " " + JSON.stringify(body).slice(0, 3000)).run();
-  c.executionCtx.waitUntil(saveLead(c.env, brand.id, body).catch(async (e) => { await c.env.DB.prepare("INSERT INTO app_settings (key,value) VALUES ('last_webhook_error',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(e)).run(); }));
+  const raw = await c.req.text(), ct = c.req.header("content-type") || "";
+  let body: any = {};
+  try { body = ct.includes("json") || raw.trim().startsWith("{") ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw) as any); } catch { body = {}; }
+  // Signature YouCan (HMAC du corps brut avec le client secret). Le token de l'URL reste la protection principale :
+  // une signature fausse est notée dans les logs mais ne bloque pas, pour ne jamais perdre une commande.
+  const sig = c.req.header("x-youcan-signature"), secret = c.env.YOUCAN_CLIENT_SECRET;
+  if (sig && secret && !(await signatureOk(raw, sig, secret))) await setSetting(c.env, "youcan_signature_mismatch", new Date().toISOString());
+  await setSetting(c.env, "last_webhook", new Date().toISOString() + " " + raw.slice(0, 3000));
+  const event = String(body.event_name ?? c.req.header("x-youcan-topic") ?? "order.created");
+  if (!/^order\.create/.test(event)) return c.json({ ok: true, ignored: event }); // order.updated, order.paid… : rien à faire
+  c.executionCtx.waitUntil(handleYoucanOrder(c.env, brand.id, body).catch((e) => setSetting(c.env, "last_webhook_error", new Date().toISOString() + " " + String(e))));
   return c.json({ ok: true });
 });
+const setSetting = (env: Env, key: string, value: string) => env.DB.prepare("INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(key, value).run();
 
 app.use("/api/*", async (c, next) => {
   const t = getCookie(c, "sid");
@@ -138,6 +147,11 @@ async function createOrder(env: Env, u: U, b: any) {
   }
   if (b.lead_id) {
     await env.DB.prepare("UPDATE website_leads SET status='confirmed', order_id=? WHERE id=?").bind(orderId, b.lead_id).run();
+    const lead = await env.DB.prepare("SELECT external_id FROM website_leads WHERE id=? AND brand_id=?").bind(b.lead_id, brandId).first<any>();
+    if (lead?.external_id) {
+      await env.DB.prepare("UPDATE orders SET youcan_order_id=? WHERE id=?").bind(lead.external_id, orderId).run();
+      await enqueueYoucan(env.DB, brandId, lead.external_id, "confirmed", String(tracking));
+    }
     await env.DB.prepare("INSERT INTO lead_activities (lead_id,user_id,action,from_status,to_status,note) VALUES (?,?,'confirm','', 'confirmed', ?)").bind(b.lead_id, u.id, `Colis ${tracking}`).run();
   }
   return { status: 200, ok: true, tracking, id: orderId, pending_approval: below };
@@ -233,27 +247,34 @@ app.delete("/api/articles/:id", needStaff, async (c) => { // masqué, jamais eff
 });
 
 // ---------- Leads YouCan ----------
-async function saveLead(env: Env, brandId: number, p: any) {
-  p = p.data ?? p; // YouCan envoie la commande dans "data"
-  // ⚠ À VÉRIFIER avec la doc YouCan (developer.youcan.shop) : noms des champs du payload.
-  const ext = String(p.id ?? p.order_id ?? p.ref ?? ""); if (!ext) return;
-  const cust = p.customer ?? p.shipping ?? {};
-  const name = [cust.first_name ?? p.first_name, cust.last_name ?? p.last_name].filter(Boolean).join(" ") || cust.full_name || p.customer_name || "";
-  const phone = normalizePhone(String(cust.phone ?? p.phone ?? "")) ?? String(cust.phone ?? p.phone ?? "");
-  const vars: any[] = p.variants ?? p.items ?? p.products ?? [];
-  let needs = vars.length === 0 ? 1 : 0;
-  const prods = [];
-  for (const v of vars) {
-    const sku = String(v.sku ?? v.variant?.sku ?? "").trim();
-    const art = sku ? await env.DB.prepare("SELECT code FROM articles WHERE brand_id=? AND code=? AND archived_at IS NULL").bind(brandId, sku).first<any>() : null;
-    if (!art) needs = 1; // jamais deviner un produit par son nom
-    prods.push({ code: art?.code ?? null, name: v.name ?? v.product?.name ?? sku, qty: Number(v.quantity ?? 1), price: Number(v.price ?? 0) });
+/** Webhook order.created : on relit la commande complète par l'API (le webhook n'a pas le téléphone / l'adresse / les SKU). */
+async function handleYoucanOrder(env: Env, brandId: number, body: any) {
+  let p = body?.data ?? body;
+  const id = String(p?.id ?? p?.order_id ?? "");
+  const brand = await env.DB.prepare("SELECT id, youcan_access_enc, youcan_refresh_enc, youcan_expires_at FROM brands WHERE id=?").bind(brandId).first<any>();
+  if (id && brand?.youcan_access_enc) {
+    try { const token = await getToken(env, brand); if (token) p = { ...p, ...(await fetchOrder(token, id)) }; }
+    catch (e) { await setSetting(env, "youcan_fetch_error", new Date().toISOString() + " " + String(e)); } // on garde au moins le contenu du webhook
   }
-  // Doublon : même id YouCan => ignoré (UNIQUE) ; même téléphone avec un lead ouvert < 24h => regroupé.
-  const dup = phone ? await env.DB.prepare("SELECT id FROM website_leads WHERE brand_id=? AND phone=? AND status IN ('new','attempt1','attempt2','attempt3','callback') AND created_at>datetime('now','-1 day')").bind(brandId, phone).first<any>() : null;
-  if (dup) { await env.DB.prepare("INSERT INTO lead_activities (lead_id,action,note) VALUES (?,'merged',?)").bind(dup.id, `Commande YouCan ${ext} regroupée`).run(); return; }
+  await saveLead(env, brandId, p);
+}
+
+async function saveLead(env: Env, brandId: number, p: any) {
+  const o = parseOrder(p), ext = o.id || o.ref; if (!ext) return;
+  // Même commande YouCan reçue 2 fois (retries du webhook) => ignorée.
+  if (await env.DB.prepare("SELECT 1 FROM website_leads WHERE brand_id=? AND external_id=?").bind(brandId, ext).first()) return;
+  let needs = o.lines.length === 0 ? 1 : 0;
+  const prods = [];
+  for (const v of o.lines) {
+    const art = v.sku ? await env.DB.prepare("SELECT code FROM articles WHERE brand_id=? AND code=? AND archived_at IS NULL").bind(brandId, v.sku).first<any>() : null;
+    if (!art) needs = 1; // jamais deviner un produit par son nom
+    prods.push({ code: art?.code ?? null, sku: v.sku || null, name: v.name || v.sku, qty: v.qty, price: v.price });
+  }
+  // Même téléphone avec un lead ouvert < 24h => regroupé.
+  const dup = o.phone ? await env.DB.prepare("SELECT id FROM website_leads WHERE brand_id=? AND phone=? AND status IN ('new','attempt1','attempt2','attempt3','callback') AND created_at>datetime('now','-1 day')").bind(brandId, o.phone).first<any>() : null;
+  if (dup) { await env.DB.prepare("INSERT INTO lead_activities (lead_id,action,note) VALUES (?,'merged',?)").bind(dup.id, `Commande YouCan ${o.ref || ext} regroupée`).run(); return; }
   await env.DB.prepare("INSERT OR IGNORE INTO website_leads (brand_id,external_id,customer_name,phone,city,address,products_json,price,needs_product,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)")
-    .bind(brandId, ext, name, phone, cust.city ?? p.city ?? "", cust.address ?? p.address ?? cust.region ?? "", JSON.stringify(prods), Number(p.total ?? p.amount ?? 0), needs, JSON.stringify(p).slice(0, 20000)).run();
+    .bind(brandId, ext, o.name, o.phone, o.city, o.address, JSON.stringify(prods), o.total, needs, JSON.stringify(p).slice(0, 20000)).run();
 }
 app.get("/api/leads", async (c) => {
   const u = c.get("user"), brandId = Number(c.req.query("brand_id")); if (!brandOk(u, brandId)) return c.json({ error: "Non autorisé" }, 403);
@@ -280,6 +301,7 @@ app.post("/api/leads/:id/action", async (c) => {
   const f = { ...(status !== l.status ? { status } : {}), ...set }; const ks = Object.keys(f);
   if (ks.length) await c.env.DB.prepare(`UPDATE website_leads SET ${ks.map((k) => `${k}=?`).join(",")} WHERE id=?`).bind(...ks.map((k) => f[k]), id).run();
   await c.env.DB.prepare("INSERT INTO lead_activities (lead_id,user_id,action,from_status,to_status,note) VALUES (?,?,?,?,?,?)").bind(id, u.id, b.action, l.status, status, b.note ?? null).run();
+  if (status === "cancelled" && l.status !== "cancelled") await enqueueYoucan(c.env.DB, l.brand_id, l.external_id, "lead_cancelled");
   return c.json({ ok: true, status });
 });
 
@@ -346,8 +368,13 @@ app.get("/api/weekly", async (c) => {
 
 // ---------- Paramètres ----------
 app.get("/api/settings/:brandId", needOwner, async (c) => {
-  const b = await c.env.DB.prepare("SELECT id,name,color,ozon_customer_id,ozon_api_url,ozon_mode,default_delivery_fee,default_return_fee,low_stock_days,stuck_days,order_moves_stock,commission_pct,below_min_commission,tl_bonus,youcan_store_url,webhook_token, (ozon_api_key_enc IS NOT NULL) has_ozon_key, (youcan_token_enc IS NOT NULL) has_youcan_token FROM brands WHERE id=?").bind(Number(c.req.param("brandId"))).first<any>();
-  return c.json(b); // les clés ne sont JAMAIS renvoyées
+  const id = Number(c.req.param("brandId"));
+  const b = await c.env.DB.prepare("SELECT id,name,color,ozon_customer_id,ozon_api_url,ozon_mode,default_delivery_fee,default_return_fee,low_stock_days,stuck_days,order_moves_stock,commission_pct,below_min_commission,tl_bonus,youcan_store_url,webhook_token, (ozon_api_key_enc IS NOT NULL) has_ozon_key, (youcan_token_enc IS NOT NULL) has_youcan_token, (youcan_access_enc IS NOT NULL) youcan_connected, youcan_connected_at, youcan_expires_at FROM brands WHERE id=?").bind(id).first<any>();
+  if (!b) return c.json({ error: "Marque introuvable" }, 404);
+  const q = await c.env.DB.prepare("SELECT SUM(done_at IS NULL AND attempts<5) pending, SUM(done_at IS NULL AND attempts>=5) failed FROM youcan_updates WHERE brand_id=?").bind(id).first<any>();
+  const lastErr = await c.env.DB.prepare("SELECT youcan_order_id, kind, value, last_error FROM youcan_updates WHERE brand_id=? AND done_at IS NULL AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1").bind(id).first<any>();
+  const diag = Object.fromEntries((await c.env.DB.prepare("SELECT key, substr(value,1,400) value FROM app_settings WHERE key IN ('last_webhook','last_webhook_error','youcan_fetch_error','youcan_signature_mismatch')").all<any>()).results.map((r) => [r.key, r.value]));
+  return c.json({ ...b, youcan_client_ready: !!(c.env.YOUCAN_CLIENT_ID && c.env.YOUCAN_CLIENT_SECRET), youcan_queue: { pending: q?.pending ?? 0, failed: q?.failed ?? 0, last_error: lastErr }, youcan_diag: diag }); // les clés ne sont JAMAIS renvoyées
 });
 app.put("/api/settings/:brandId", needOwner, async (c) => {
   const b = await c.req.json(), id = Number(c.req.param("brandId")), set: Record<string, any> = {};
@@ -371,32 +398,37 @@ app.post("/api/daily-report", needStaff, async (c) => {
 
 // ---------- Connexion YouCan : abonne le webhook des nouvelles commandes ----------
 app.get("/api/youcan/connect", needOwner, async (c) => {
-  const env = c.env as any, brandId = Number(c.req.query("brand_id") || 1), state = `${brandId}.${randomToken()}`;
+  const env = c.env, brandId = Number(c.req.query("brand_id") || 1), state = `${brandId}.${randomToken()}`;
+  if (!env.YOUCAN_CLIENT_ID || !env.YOUCAN_CLIENT_SECRET) return c.text("YOUCAN_CLIENT_ID / YOUCAN_CLIENT_SECRET manquants : ajoute-les avec « wrangler secret put » (voir README).", 500);
   setCookie(c, "yc_state", state, { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 600 });
   const q = new URLSearchParams({ client_id: env.YOUCAN_CLIENT_ID, redirect_uri: `${new URL(c.req.url).origin}/api/youcan/callback`, response_type: "code", state });
-  q.append("scope[]", "read-orders"); q.append("scope[]", "edit-rest-hooks");
+  for (const s of ["read-orders", "edit-orders", "edit-rest-hooks"]) q.append("scope[]", s);
   return c.redirect(`https://seller-area.youcan.shop/admin/oauth/authorize?${q}`);
 });
 app.get("/api/youcan/callback", needOwner, async (c) => {
-  const env = c.env as any, origin = new URL(c.req.url).origin, { code, state } = c.req.query();
+  const env = c.env, origin = new URL(c.req.url).origin, { code, state } = c.req.query();
   if (!code || !state || state !== getCookie(c, "yc_state")) return c.text("Connexion refusée ou expirée, recommence.", 400);
-  const brand = await c.env.DB.prepare("SELECT webhook_token FROM brands WHERE id=?").bind(Number(state.split(".")[0])).first<any>();
+  const brandId = Number(state.split(".")[0]);
+  const brand = await c.env.DB.prepare("SELECT webhook_token FROM brands WHERE id=?").bind(brandId).first<any>();
   if (!brand) return c.text("Marque introuvable", 404);
   const t = await fetch("https://api.youcan.shop/oauth/token", { method: "POST", headers: { Accept: "application/json" },
-    body: new URLSearchParams({ grant_type: "authorization_code", client_id: env.YOUCAN_CLIENT_ID, client_secret: env.YOUCAN_CLIENT_SECRET, redirect_uri: `${origin}/api/youcan/callback`, code }) });
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: env.YOUCAN_CLIENT_ID!, client_secret: env.YOUCAN_CLIENT_SECRET!, redirect_uri: `${origin}/api/youcan/callback`, code }) });
   const tok: any = await t.json().catch(() => ({}));
   if (!tok.access_token) return c.text(`YouCan a refusé le token (${t.status})`, 502);
+  await saveTokens(c.env, brandId, tok); // gardé (chiffré) pour relire les commandes et renvoyer les statuts
   const s = await fetch("https://api.youcan.shop/resthooks/subscribe", { method: "POST",
     headers: { Authorization: `Bearer ${tok.access_token}`, "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ event: "order.created", target_url: `${origin}/api/leads/webhook?token=${encodeURIComponent(brand.webhook_token)}` }) });
-  if (!s.ok) return c.text(`Abonnement refusé (${s.status}) : ${(await s.text()).slice(0, 300)}`, 502);
-  return c.text("YouCan connecté. Fais une commande test et regarde Leads site web.");
+  if (!s.ok) return c.text(`Token YouCan enregistré, mais l'abonnement au webhook a été refusé (${s.status}) : ${(await s.text()).slice(0, 300)}`, 502);
+  return c.redirect("/?youcan=connected#settings");
 });
 
 export default {
   fetch: app.fetch,
   async scheduled(ev: ScheduledController, env: Env, ctx: ExecutionContext) {
-    if (ev.cron === "59 22 * * 0") ctx.waitUntil(freezeWeek(env));
+    // Doivent être identiques à wrangler.jsonc. Cloudflare : 1 = dimanche … 7 = samedi, d'où « SUN ».
+    if (ev.cron === "59 22 * * SUN") ctx.waitUntil(freezeWeek(env));
+    else if (ev.cron === "5-59/10 * * * *") ctx.waitUntil(processYoucanQueue(env));
     else ctx.waitUntil(syncOzon(env));
   },
 };

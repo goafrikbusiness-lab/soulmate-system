@@ -1,2 +1,4 @@
 ENCRYPTION_KEY=remplace-par-32-caracteres-aleatoires!!
 SESSION_SECRET=remplace-par-une-longue-chaine-aleatoire
+YOUCAN_CLIENT_ID=client-id-de-ton-app-youcan-partners
+YOUCAN_CLIENT_SECRET=client-secret-de-ton-app-youcan-partners
