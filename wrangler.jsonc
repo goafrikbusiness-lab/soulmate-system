@@ -3,6 +3,8 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2025-01-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Garde les variables ajoutées dans le dashboard Cloudflare (ENCRYPTION_KEY, YOUCAN_CLIENT_ID…) à chaque déploiement.
+  "keep_vars": true,
   "assets": { "directory": "./dist/client", "not_found_handling": "single-page-application", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "soulmate-cod", "database_id": "1da8dd34-68e3-4694-b522-aa3de2c3700a", "migrations_dir": "migrations" }
