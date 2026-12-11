@@ -5,9 +5,10 @@ import { normalizePhone, todayMA, weekStartSunday, weekRanges, deliveryRate, sto
 import { ozonCall, ozonCities, deepFind } from "./lib/ozon.ts";
 import { reserve, release, movement, receiveReturn, type Line } from "./lib/stock.ts";
 import { syncOzon, freezeWeek } from "./lib/sync.ts";
+import { allowedSections, routeSections, cleanSections, ROLES } from "../shared/access.ts";
 import { getToken, fetchOrder, parseOrder, signatureOk, saveTokens, enqueueYoucan, processYoucanQueue } from "./lib/youcan.ts";
 
-type U = { id: number; name: string; role: "owner" | "admin" | "office" | "agent"; brands: number[] };
+type U = { id: number; name: string; role: "owner" | "admin" | "office" | "agent"; brands: number[]; pages: string[] };
 const app = new Hono<{ Bindings: Env; Variables: { user: U } }>();
 const SESSION_DAYS = 14;
 
@@ -56,12 +57,17 @@ app.use("/api/*", async (c, next) => {
   const t = getCookie(c, "sid");
   const row = t ? await c.env.DB.prepare("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>? AND u.is_active=1").bind(t, new Date().toISOString()).first<any>() : null;
   if (!row) return c.json({ error: "Non connecté" }, 401);
-  c.set("user", { id: row.id, name: row.name, role: row.role, brands: JSON.parse(row.brand_ids || "[]") });
+  const user: U = { id: row.id, name: row.name, role: row.role, brands: JSON.parse(row.brand_ids || "[]"), pages: allowedSections(row.role, row.pages) };
+  c.set("user", user);
+  // Accès par section, choisi par l'owner (Utilisateurs). Vérifié ici pour toute l'API, pas seulement dans le menu.
+  const need = routeSections(c.req.method, c.req.path);
+  if (need && !need.some((s) => user.pages.includes(s))) return c.json({ error: "Tu n'as pas accès à cette section. Demande à l'owner." }, 403);
   await next();
 });
 const isOwner = (u: U) => u.role === "owner";
 const isStaff = (u: U) => u.role !== "agent";
 const brandOk = (u: U, id: number) => isOwner(u) || u.brands.includes(id);
+// Stock, articles, bons de livraison : contrôlés par les sections choisies par l'owner (middleware), plus par le rôle.
 const needStaff = async (c: any, next: any) => (isStaff(c.get("user")) ? next() : c.json({ error: "Non autorisé" }, 403));
 const needOwner = async (c: any, next: any) => (isOwner(c.get("user")) ? next() : c.json({ error: "Non autorisé" }, 403));
 
@@ -199,13 +205,13 @@ app.patch("/api/orders/:id", async (c) => { // l'API Ozon n'a pas d'édition => 
   await c.env.DB.prepare("INSERT INTO reclamations (order_id,kind,new_values) VALUES (?,?,?)").bind(o.id, keys.join("+"), JSON.stringify(f)).run();
   return c.json({ ok: true, claim: "queued" });
 });
-app.post("/api/orders/:id/return-received", needStaff, async (c) => {
+app.post("/api/orders/:id/return-received", async (c) => {
   const o = await ownOrder(c, Number(c.req.param("id"))); if (!o) return c.json({ error: "Non autorisé" }, 403);
   return c.json({ ok: await receiveReturn(c.env.DB, o.id, todayMA(), c.get("user").id) });
 });
 
 // ---------- Stock ----------
-app.get("/api/stock", needStaff, async (c) => {
+app.get("/api/stock", async (c) => {
   const u = c.get("user"), brandId = Number(c.req.query("brand_id")); if (!brandOk(u, brandId)) return c.json({ error: "Non autorisé" }, 403);
   const today = todayMA(), from = c.req.query("from") || today, to = c.req.query("to") || today;
   const brand = await c.env.DB.prepare("SELECT low_stock_days FROM brands WHERE id=?").bind(brandId).first<any>();
@@ -219,15 +225,15 @@ app.get("/api/stock", needStaff, async (c) => {
   const log = (await c.env.DB.prepare("SELECT m.*, a.code FROM stock_movements m JOIN articles a ON a.id=m.article_id WHERE m.brand_id=? AND m.movement_date BETWEEN ? AND ? ORDER BY m.id DESC LIMIT 300").bind(brandId, from, to).all<any>()).results;
   return c.json({ articles: rows, log });
 });
-app.post("/api/articles", needStaff, async (c) => {
+app.post("/api/articles", async (c) => {
   const u = c.get("user"), b = await c.req.json(); if (!brandOk(u, b.brand_id)) return c.json({ error: "Non autorisé" }, 403);
   const old = await c.env.DB.prepare("SELECT id FROM articles WHERE brand_id=? AND code=?").bind(b.brand_id, b.code).first<any>();
   if (old) { await c.env.DB.prepare("UPDATE articles SET archived_at=NULL WHERE id=?").bind(old.id).run(); return c.json({ ok: true, restored: true }); }
-  const r = await c.env.DB.prepare("INSERT INTO articles (brand_id,code,style,colour,quantity,unit_cost,selling_price,min_price) VALUES (?,?,?,?,?,?,?,?)").bind(b.brand_id, b.code, b.style, b.colour, Number(b.quantity) || 0, b.unit_cost ?? 0, b.selling_price ?? 0, b.min_price ?? 0).run();
+  const r = await c.env.DB.prepare("INSERT INTO articles (brand_id,code,style,colour,quantity,unit_cost,selling_price,min_price) VALUES (?,?,?,?,?,?,?,?)").bind(b.brand_id, b.code, b.style ?? null, b.colour ?? null, Number(b.quantity) || 0, b.unit_cost ?? 0, b.selling_price ?? 0, b.min_price ?? 0).run();
   if (Number(b.quantity) > 0) await movement(c.env.DB, { brand_id: b.brand_id, article_id: r.meta.last_row_id, type: "in_restock", delta: Number(b.quantity), balance: Number(b.quantity), note: "Quantité de départ", by: u.id, date: todayMA() }).run();
   return c.json({ ok: true });
 });
-app.post("/api/articles/:id/stock", needStaff, async (c) => { // + Ajouter / − Retirer / Fixer le total
+app.post("/api/articles/:id/stock", async (c) => { // + Ajouter / − Retirer / Fixer le total
   const u = c.get("user"), { mode, qty, note } = await c.req.json();
   const a = await c.env.DB.prepare("SELECT * FROM articles WHERE id=?").bind(Number(c.req.param("id"))).first<any>();
   if (!a || !brandOk(u, a.brand_id)) return c.json({ error: "Non autorisé" }, 403);
@@ -240,7 +246,7 @@ app.post("/api/articles/:id/stock", needStaff, async (c) => { // + Ajouter / −
   await movement(c.env.DB, { brand_id: a.brand_id, article_id: a.id, type: mode === "add" ? "in_restock" : "adjustment", delta, balance: a.quantity + delta, note: note || (mode === "add" ? "Restock received" : null) as any, by: u.id, date: todayMA() }).run();
   return c.json({ ok: true, quantity: a.quantity + delta });
 });
-app.delete("/api/articles/:id", needStaff, async (c) => { // masqué, jamais effacé
+app.delete("/api/articles/:id", async (c) => { // masqué, jamais effacé
   const a = await c.env.DB.prepare("SELECT brand_id FROM articles WHERE id=?").bind(Number(c.req.param("id"))).first<any>();
   if (!a || !brandOk(c.get("user"), a.brand_id)) return c.json({ error: "Non autorisé" }, 403);
   await c.env.DB.prepare("UPDATE articles SET archived_at=datetime('now') WHERE id=?").bind(Number(c.req.param("id"))).run(); return c.json({ ok: true });
@@ -306,13 +312,13 @@ app.post("/api/leads/:id/action", async (c) => {
 });
 
 // ---------- Bon de livraison ----------
-app.get("/api/delivery-notes", needStaff, async (c) => {
+app.get("/api/delivery-notes", async (c) => {
   const brandId = Number(c.req.query("brand_id")); if (!brandOk(c.get("user"), brandId)) return c.json({ error: "Non autorisé" }, 403);
   const pending = (await c.env.DB.prepare("SELECT id,tracking_code,customer_name,city,items_json,cod_amount FROM orders WHERE brand_id=? AND status='waiting_pickup' AND delivery_note_ref IS NULL AND deleted_at IS NULL ORDER BY id").bind(brandId).all<any>()).results;
   const history = (await c.env.DB.prepare("SELECT * FROM delivery_notes WHERE brand_id=? ORDER BY created_at DESC LIMIT 50").bind(brandId).all<any>()).results;
   return c.json({ pending, history });
 });
-app.post("/api/delivery-notes", needStaff, async (c) => {
+app.post("/api/delivery-notes", async (c) => {
   const u = c.get("user"), { brand_id, order_ids } = await c.req.json(); if (!brandOk(u, brand_id) || !order_ids?.length) return c.json({ error: "Rien à envoyer" }, 400);
   const brand = await c.env.DB.prepare("SELECT * FROM brands WHERE id=?").bind(brand_id).first<any>();
   const orders = (await c.env.DB.prepare(`SELECT * FROM orders WHERE brand_id=? AND id IN (${order_ids.map(() => "?").join(",")}) AND delivery_note_ref IS NULL`).bind(brand_id, ...order_ids).all<any>()).results;
@@ -367,8 +373,9 @@ app.get("/api/weekly", async (c) => {
 });
 
 // ---------- Paramètres ----------
-app.get("/api/settings/:brandId", needOwner, async (c) => {
+app.get("/api/settings/:brandId", async (c) => {
   const id = Number(c.req.param("brandId"));
+  if (!brandOk(c.get("user"), id)) return c.json({ error: "Non autorisé" }, 403);
   const b = await c.env.DB.prepare("SELECT id,name,color,ozon_customer_id,ozon_api_url,ozon_mode,default_delivery_fee,default_return_fee,low_stock_days,stuck_days,order_moves_stock,commission_pct,below_min_commission,tl_bonus,youcan_store_url,webhook_token, (ozon_api_key_enc IS NOT NULL) has_ozon_key, (youcan_token_enc IS NOT NULL) has_youcan_token, (youcan_access_enc IS NOT NULL) youcan_connected, youcan_connected_at, youcan_expires_at FROM brands WHERE id=?").bind(id).first<any>();
   if (!b) return c.json({ error: "Marque introuvable" }, 404);
   const q = await c.env.DB.prepare("SELECT SUM(done_at IS NULL AND attempts<5) pending, SUM(done_at IS NULL AND attempts>=5) failed FROM youcan_updates WHERE brand_id=?").bind(id).first<any>();
@@ -376,8 +383,9 @@ app.get("/api/settings/:brandId", needOwner, async (c) => {
   const diag = Object.fromEntries((await c.env.DB.prepare("SELECT key, substr(value,1,400) value FROM app_settings WHERE key IN ('last_webhook','last_webhook_error','youcan_fetch_error','youcan_signature_mismatch')").all<any>()).results.map((r) => [r.key, r.value]));
   return c.json({ ...b, youcan_client_ready: !!(c.env.YOUCAN_CLIENT_ID && c.env.YOUCAN_CLIENT_SECRET), youcan_queue: { pending: q?.pending ?? 0, failed: q?.failed ?? 0, last_error: lastErr }, youcan_diag: diag }); // les clés ne sont JAMAIS renvoyées
 });
-app.put("/api/settings/:brandId", needOwner, async (c) => {
+app.put("/api/settings/:brandId", async (c) => {
   const b = await c.req.json(), id = Number(c.req.param("brandId")), set: Record<string, any> = {};
+  if (!brandOk(c.get("user"), id)) return c.json({ error: "Non autorisé" }, 403);
   for (const k of ["name", "color", "ozon_customer_id", "ozon_api_url", "ozon_mode", "default_delivery_fee", "default_return_fee", "low_stock_days", "stuck_days", "order_moves_stock", "commission_pct", "below_min_commission", "tl_bonus", "youcan_store_url"]) if (b[k] !== undefined) set[k] = b[k];
   if (b.ozon_api_key) set.ozon_api_key_enc = await encrypt(b.ozon_api_key, c.env.ENCRYPTION_KEY);
   if (b.youcan_token) set.youcan_token_enc = await encrypt(b.youcan_token, c.env.ENCRYPTION_KEY);
@@ -385,10 +393,60 @@ app.put("/api/settings/:brandId", needOwner, async (c) => {
   const ks = Object.keys(set); if (ks.length) await c.env.DB.prepare(`UPDATE brands SET ${ks.map((k) => `${k}=?`).join(",")} WHERE id=?`).bind(...ks.map((k) => set[k]), id).run();
   return c.json({ ok: true });
 });
-app.post("/api/users", needOwner, async (c) => {
-  const b = await c.req.json(); const phone = normalizePhone(b.phone); if (!phone) return c.json({ error: "Téléphone invalide" }, 400);
-  await c.env.DB.prepare("INSERT INTO users (name,phone,role,brand_ids,team_lead_id,weekly_salary,password_hash) VALUES (?,?,?,?,?,?,?)").bind(b.name, phone, b.role, JSON.stringify(b.brand_ids || []), b.team_lead_id ?? null, b.weekly_salary ?? 0, await hashPassword(b.password)).run();
+// ---------- Comptes : mot de passe perso + gestion des utilisateurs (owner) ----------
+const MIN_PW = 6;
+app.post("/api/me/password", async (c) => {
+  const u = c.get("user"), b = await c.req.json();
+  const row = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id=?").bind(u.id).first<any>();
+  if (!row || !(await verifyPassword(String(b.current ?? ""), row.password_hash))) return c.json({ error: "Mot de passe actuel incorrect" }, 400);
+  if (String(b.next ?? "").length < MIN_PW) return c.json({ error: `Le nouveau mot de passe doit faire au moins ${MIN_PW} caractères` }, 400);
+  await c.env.DB.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(await hashPassword(String(b.next)), u.id).run();
+  await c.env.DB.prepare("DELETE FROM sessions WHERE user_id=? AND token<>?").bind(u.id, getCookie(c, "sid") ?? "").run(); // déconnecte les autres appareils
   return c.json({ ok: true });
+});
+app.get("/api/users", needOwner, async (c) => {
+  const rows = (await c.env.DB.prepare("SELECT id,name,phone,role,brand_ids,is_active,pages,weekly_salary FROM users ORDER BY role='owner' DESC, is_active DESC, name").all<any>()).results;
+  return c.json(rows.map((r) => ({ ...r, brand_ids: JSON.parse(r.brand_ids || "[]"), custom_pages: r.pages != null, pages: allowedSections(r.role, r.pages) })));
+});
+async function userFields(c: any, b: any, creating: boolean) {
+  const out: Record<string, any> = {};
+  if (b.name !== undefined) { const n = String(b.name).trim(); if (!n) throw new Error("Le nom est obligatoire"); out.name = n; }
+  if (b.phone !== undefined) { const p = normalizePhone(String(b.phone)); if (!p) throw new Error("Téléphone invalide (ex : 0612345678)"); out.phone = p; }
+  if (b.role !== undefined) { if (!(ROLES as readonly string[]).includes(b.role)) throw new Error("Rôle invalide"); out.role = b.role; }
+  if (b.pages !== undefined) { const p = cleanSections(b.pages); out.pages = p ? JSON.stringify(p) : null; }
+  if (b.brand_ids !== undefined) out.brand_ids = JSON.stringify((Array.isArray(b.brand_ids) ? b.brand_ids : []).map(Number).filter(Boolean));
+  if (b.weekly_salary !== undefined) out.weekly_salary = Number(b.weekly_salary) || 0;
+  if (b.is_active !== undefined) out.is_active = b.is_active ? 1 : 0;
+  if (b.password) { if (String(b.password).length < MIN_PW) throw new Error(`Mot de passe : au moins ${MIN_PW} caractères`); out.password_hash = await hashPassword(String(b.password)); }
+  else if (creating) throw new Error("Mot de passe obligatoire");
+  if (out.phone) { const dup = await c.env.DB.prepare("SELECT id FROM users WHERE phone=? AND id<>?").bind(out.phone, Number(c.req.param("id") || 0)).first(); if (dup) throw new Error("Ce téléphone est déjà utilisé par un autre compte"); }
+  return out;
+}
+app.post("/api/users", needOwner, async (c) => {
+  const b = await c.req.json();
+  try {
+    const f = await userFields(c, { role: "agent", ...b }, true);
+    if (!f.name || !f.phone) throw new Error("Nom et téléphone obligatoires");
+    if (!f.brand_ids) f.brand_ids = JSON.stringify((await c.env.DB.prepare("SELECT id FROM brands").all<any>()).results.map((r) => r.id));
+    const ks = Object.keys(f);
+    await c.env.DB.prepare(`INSERT INTO users (${ks.join(",")}) VALUES (${ks.map(() => "?").join(",")})`).bind(...ks.map((k) => f[k])).run();
+    return c.json({ ok: true });
+  } catch (e: any) { return c.json({ error: e.message }, 400); }
+});
+app.put("/api/users/:id", needOwner, async (c) => {
+  const id = Number(c.req.param("id")), me = c.get("user"), b = await c.req.json();
+  const target = await c.env.DB.prepare("SELECT id, role FROM users WHERE id=?").bind(id).first<any>();
+  if (!target) return c.json({ error: "Utilisateur introuvable" }, 404);
+  if (target.role === "owner") { // un owner ne peut modifier ici que son propre nom/téléphone (son mot de passe : « Mon compte »)
+    if (target.id !== me.id) return c.json({ error: "On ne modifie pas un autre owner" }, 403);
+    b.role = b.pages = b.is_active = b.brand_ids = b.password = undefined;
+  }
+  try {
+    const f = await userFields(c, b, false), ks = Object.keys(f);
+    if (ks.length) await c.env.DB.prepare(`UPDATE users SET ${ks.map((k) => `${k}=?`).join(",")} WHERE id=?`).bind(...ks.map((k) => f[k]), id).run();
+    if (f.password_hash || f.is_active === 0) await c.env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(id).run(); // force la reconnexion
+    return c.json({ ok: true });
+  } catch (e: any) { return c.json({ error: e.message }, 400); }
 });
 app.post("/api/daily-report", needStaff, async (c) => {
   const b = await c.req.json(); if (!brandOk(c.get("user"), b.brand_id)) return c.json({ error: "Non autorisé" }, 403);
@@ -397,15 +455,16 @@ app.post("/api/daily-report", needStaff, async (c) => {
 });
 
 // ---------- Connexion YouCan : abonne le webhook des nouvelles commandes ----------
-app.get("/api/youcan/connect", needOwner, async (c) => {
+app.get("/api/youcan/connect", async (c) => {
   const env = c.env, brandId = Number(c.req.query("brand_id") || 1), state = `${brandId}.${randomToken()}`;
+  if (!brandOk(c.get("user"), brandId)) return c.text("Non autorisé pour cette marque.", 403);
   if (!env.YOUCAN_CLIENT_ID || !env.YOUCAN_CLIENT_SECRET) return c.text("YOUCAN_CLIENT_ID / YOUCAN_CLIENT_SECRET manquants : ajoute-les avec « wrangler secret put » (voir README).", 500);
   setCookie(c, "yc_state", state, { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: 600 });
   const q = new URLSearchParams({ client_id: env.YOUCAN_CLIENT_ID, redirect_uri: `${new URL(c.req.url).origin}/api/youcan/callback`, response_type: "code", state });
   for (const s of ["read-orders", "edit-orders", "edit-rest-hooks"]) q.append("scope[]", s);
   return c.redirect(`https://seller-area.youcan.shop/admin/oauth/authorize?${q}`);
 });
-app.get("/api/youcan/callback", needOwner, async (c) => {
+app.get("/api/youcan/callback", async (c) => {
   const env = c.env, origin = new URL(c.req.url).origin, { code, state } = c.req.query();
   if (!code || !state || state !== getCookie(c, "yc_state")) return c.text("Connexion refusée ou expirée, recommence.", 400);
   const brandId = Number(state.split(".")[0]);

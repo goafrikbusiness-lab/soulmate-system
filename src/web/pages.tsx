@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { api, mad, statusLabel } from "./api.ts";
+import { SECTIONS, ROLES, ROLE_LABEL, ROLE_DEFAULTS } from "../shared/access.ts";
 
 type P = { me: any; brandId: number; brand: any; go: (p: string) => void; prefill: any; setPrefill: (x: any) => void };
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Casablanca" }).format(new Date());
@@ -199,4 +200,71 @@ function YoucanCard({ s, brandId, hook, reload }: { s: any; brandId: number; hoo
       <Field l="Webhook (déjà branché par « Connecter YouCan » ; à copier seulement pour un branchement manuel)"><input readOnly value={hook} onFocus={(e) => e.target.select()} /></Field>
       <pre style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>{["last_webhook", "last_webhook_error", "youcan_fetch_error", "youcan_signature_mismatch"].filter((k) => d[k]).map((k) => `${k} : ${d[k]}`).join("\n\n") || "Aucun webhook reçu pour l'instant."}</pre>
     </details></div>;
+}
+
+// ---------- Mon compte : changer son mot de passe ----------
+export function Account({ me }: P) {
+  const [f, setF] = useState({ current: "", next: "", again: "" }); const [msg, setMsg] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setMsg(""); setErr("");
+    if (f.next !== f.again) return setErr("Les deux nouveaux mots de passe ne sont pas identiques");
+    setBusy(true);
+    try { await api("/me/password", { body: { current: f.current, next: f.next } }); setF({ current: "", next: "", again: "" }); setMsg("Mot de passe changé. Les autres appareils ont été déconnectés."); }
+    catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+  };
+  return <><Head t="Mon compte" s={`${me.user.name} · ${ROLE_LABEL[me.user.role] ?? me.user.role}`} />
+    <form className="card" style={{ maxWidth: 520 }} onSubmit={save}><h2 style={{ margin: 0 }}>Changer mon mot de passe</h2>
+      {msg && <div className="okmsg">{msg}</div>}{err && <div className="err">{err}</div>}
+      <Field l="Mot de passe actuel"><input type="password" autoComplete="current-password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} required /></Field>
+      <Field l="Nouveau mot de passe (6 caractères minimum)"><input type="password" autoComplete="new-password" minLength={6} value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} required /></Field>
+      <Field l="Répéter le nouveau mot de passe"><input type="password" autoComplete="new-password" minLength={6} value={f.again} onChange={(e) => setF({ ...f, again: e.target.value })} required /></Field>
+      <div className="row"><button className="btn pri" disabled={busy}>{busy ? "…" : "Changer le mot de passe"}</button></div>
+    </form></>;
+}
+
+// ---------- Utilisateurs (owner) : comptes + sections autorisées ----------
+const EMPTY = { id: 0, name: "", phone: "", role: "agent", password: "", pages: ROLE_DEFAULTS.agent, brand_ids: [] as number[], weekly_salary: 0, is_active: 1 };
+export function Users({ me }: P) {
+  const [rows, setRows] = useState<any[]>([]); const [edit, setEdit] = useState<any>(null); const [err, setErr] = useState(""); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api<any[]>("/users").then(setRows).catch((e) => setErr(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+  const open = (u?: any) => { setErr(""); setMsg(""); setEdit(u ? { ...u, password: "" } : { ...EMPTY, brand_ids: me.brands.map((b: any) => b.id) }); };
+  const toggle = (list: any[], v: any) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr(""); setBusy(true);
+    const isOwnerRow = edit.role === "owner";
+    const body: any = isOwnerRow ? { name: edit.name, phone: edit.phone } : { name: edit.name, phone: edit.phone, role: edit.role, pages: edit.pages, brand_ids: edit.brand_ids, weekly_salary: edit.weekly_salary, is_active: edit.is_active, password: edit.password || undefined };
+    try { await api(edit.id ? `/users/${edit.id}` : "/users", { method: edit.id ? "PUT" : "POST", body }); setMsg(edit.id ? "Utilisateur mis à jour." : "Utilisateur créé. Donne-lui son téléphone et son mot de passe."); setEdit(null); load(); }
+    catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+  };
+  const label = (k: string) => SECTIONS.find((s) => s.key === k)?.label ?? k;
+  return <><div className="head"><div><h1>Utilisateurs</h1><span className="sub">Qui peut se connecter, et à quelles sections</span></div><button className="btn pri" onClick={() => open()}>+ Ajouter un utilisateur</button></div>
+    {msg && <div className="okmsg">{msg}</div>}{err && !edit && <div className="err">{err}</div>}
+    {edit && <form className="card" onSubmit={save}>
+      <h2 style={{ margin: 0 }}>{edit.id ? `Modifier ${edit.name}` : "Nouvel utilisateur"}</h2>{err && <div className="err">{err}</div>}
+      <div className="grid2">
+        <Field l="Nom"><input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} required /></Field>
+        <Field l="Téléphone (identifiant de connexion)"><input inputMode="tel" value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} required /></Field>
+        {edit.role !== "owner" && <>
+          <Field l="Rôle"><select value={edit.role} onChange={(e) => setEdit({ ...edit, role: e.target.value, pages: edit.id ? edit.pages : ROLE_DEFAULTS[e.target.value] })}>{ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></Field>
+          <Field l={edit.id ? "Nouveau mot de passe (laisser vide pour garder l'actuel)" : "Mot de passe (6 caractères minimum)"}><input type="text" autoComplete="off" minLength={6} value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} required={!edit.id} /></Field>
+          <Field l="Salaire hebdomadaire (MAD, rôle Bureau)"><input type="number" min={0} value={edit.weekly_salary ?? 0} onChange={(e) => setEdit({ ...edit, weekly_salary: e.target.value })} /></Field>
+          <Field l="Statut"><select value={edit.is_active ? 1 : 0} onChange={(e) => setEdit({ ...edit, is_active: Number(e.target.value) })}><option value={1}>Actif</option><option value={0}>Désactivé (ne peut plus se connecter)</option></select></Field>
+        </>}
+      </div>
+      {edit.role === "owner" ? <p className="sub">Compte owner : accès à tout. Pour changer ton mot de passe, va dans « Mon compte ».</p> : <>
+        <div className="f"><label>Sections autorisées</label>
+          <div className="row">{SECTIONS.map((s) => <label key={s.key} className="tag" style={{ display: "inline-flex", gap: 6, alignItems: "center", cursor: "pointer", padding: "8px 12px", background: edit.pages.includes(s.key) ? "var(--accent-tint)" : undefined }}>
+            <input type="checkbox" style={{ width: 16, minHeight: 16 }} checked={edit.pages.includes(s.key)} onChange={() => setEdit({ ...edit, pages: toggle(edit.pages, s.key) })} />{s.label}</label>)}</div>
+          <span className="sub">« Confirmer → colis » dans les leads marche aussi sans « Nouvelle commande ». Les agents ne voient que leurs propres commandes et leads.</span></div>
+        {me.brands.length > 1 && <div className="f"><label>Marques</label><div className="row">{me.brands.map((b: any) => <label key={b.id} className="tag" style={{ display: "inline-flex", gap: 6, alignItems: "center", padding: "8px 12px" }}>
+          <input type="checkbox" style={{ width: 16, minHeight: 16 }} checked={edit.brand_ids.includes(b.id)} onChange={() => setEdit({ ...edit, brand_ids: toggle(edit.brand_ids, b.id) })} />{b.name}</label>)}</div></div>}
+      </>}
+      <div className="row"><button className="btn pri" disabled={busy}>{busy ? "…" : "Enregistrer"}</button><button type="button" className="btn" onClick={() => { setEdit(null); setErr(""); }}>Annuler</button></div>
+    </form>}
+    <div className="card scroll"><table><thead><tr><th>Nom</th><th>Téléphone</th><th>Rôle</th><th>Sections</th><th>Statut</th><th></th></tr></thead>
+      <tbody>{rows.map((u) => <tr key={u.id}><td>{u.name}{u.id === me.user.id && <span className="sub"> (toi)</span>}</td><td>{u.phone}</td><td>{ROLE_LABEL[u.role] ?? u.role}</td>
+        <td>{u.role === "owner" ? "Tout" : u.pages.map(label).join(", ") || "Aucune"}</td>
+        <td>{u.is_active ? <span className="tag ok">Actif</span> : <span className="tag bad">Désactivé</span>}</td>
+        <td>{(u.role !== "owner" || u.id === me.user.id) && <button className="btn sm" onClick={() => open(u)}>Modifier</button>}</td></tr>)}</tbody></table></div></>;
 }
