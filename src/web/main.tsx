@@ -37,9 +37,9 @@ function App() {
   const go = (p: string) => (location.hash = p);
   const ctx = { me, brandId, brand: me.brands.find((b) => b.id === brandId), go, prefill, setPrefill };
   return <div className="shell">
-    <aside className="side"><div className="logo"><i>S</i><div><b>Soulmate COD</b><small>Maroc · OzoneExpress</small></div></div>
+    <aside className="side"><div className="logo"><div><b>Soulmate</b><small>COD · Maroc · OzoneExpress</small></div></div>
       <nav className="nav">{NAV.filter((n) => n[2].includes(me.user.role)).map(([k, l]) => <a key={k} href={"#" + k} className={page === k ? "on" : ""} aria-current={page === k ? "page" : undefined}>{l}</a>)}</nav>
-      <div className="me"><span>{me.user.name}<br /><small style={{ color: "#A5B1AE" }}>{me.user.role}</small></span><button className="btn sm" onClick={async () => { await api("/logout", { method: "POST", body: {} }); setMe(false); }}>Sortir</button></div></aside>
+      <div className="me"><span>{me.user.name}<br /><small>{me.user.role}</small></span><button className="btn sm" onClick={async () => { await api("/logout", { method: "POST", body: {} }); setMe(false); }}>Sortir</button></div></aside>
     <main className="main">
       <div className="head"><div /><select style={{ width: "auto" }} value={brandId} onChange={(e) => setBrandId(Number(e.target.value))}>{me.brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
       {page === "new" && <NewOrder {...ctx} />}{page === "leads" && <Leads {...ctx} />}{page === "suivi" && <Suivi {...ctx} />}
