@@ -8,3 +8,17 @@ export const mad = (n: number | null | undefined) => (n == null ? "—" : `${Mat
 export const statusLabel: Record<string, [string, string]> = {
   waiting_pickup: ["En attente de ramassage", ""], in_transit: ["En transit", "warn"], delivered: ["Livré", "ok"], returned: ["Retour en cours", "bad"],
   refused: ["Refusé", "bad"], cancelled: ["Annulé", "bad"], return_received: ["Retour reçu (stock rendu)", ""] };
+
+/** Numéro WhatsApp international (Maroc) : 06…/07… → 2126…, accepte aussi +212 / 00212. */
+export function waNumber(phone?: string | null) {
+  let d = String(phone ?? "").replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("0")) d = "212" + d.slice(1);
+  else if (!d.startsWith("212") && d.length === 9) d = "212" + d;
+  return d.length >= 11 ? d : "";
+}
+/** Lien qui ouvre directement la discussion : WhatsApp Web sur ordinateur, l'appli sur téléphone. */
+export function waLink(phone?: string | null) {
+  const n = waNumber(phone); if (!n) return "";
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? `https://wa.me/${n}` : `https://web.whatsapp.com/send?phone=${n}`;
+}

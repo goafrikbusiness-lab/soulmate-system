@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
-import { api, mad, statusLabel } from "./api.ts";
+import { api, mad, statusLabel, waLink } from "./api.ts";
 import { SECTIONS, ROLES, ROLE_LABEL, ROLE_DEFAULTS } from "../shared/access.ts";
 
 type P = { me: any; brandId: number; brand: any; go: (p: string) => void; prefill: any; setPrefill: (x: any) => void };
@@ -68,7 +68,7 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
 function OrdersTable({ rows, me, onChange }: { rows: any[]; me: any; onChange: () => void }) {
   const staff = me.user.role !== "agent";
   return <div className="scroll"><table><thead><tr><th>Tracking</th><th>Client</th><th>Ville</th><th>Articles</th><th>Prix</th><th>Statut</th><th>Agent</th><th>Commission</th><th /></tr></thead><tbody>
-    {rows.map((o) => <tr key={o.id}><td>{o.tracking_code}</td><td>{o.customer_name}<br /><a href={`tel:${o.phone}`}>{o.phone}</a> · <a href={`https://wa.me/212${o.phone?.slice(1)}`}>WhatsApp</a></td><td>{o.city}</td><td>{items(o.items_json)}</td><td>{mad(o.cod_amount)}{!o.price_approved && <span className="tag warn">À valider</span>}</td>
+    {rows.map((o) => <tr key={o.id}><td>{o.tracking_code}</td><td>{o.customer_name}<br /><a href={`tel:${o.phone}`}>{o.phone}</a>{waLink(o.phone) && " · "}{waLink(o.phone) && <a href={waLink(o.phone)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}</td><td>{o.city}</td><td>{items(o.items_json)}</td><td>{mad(o.cod_amount)}{!o.price_approved && <span className="tag warn">À valider</span>}</td>
       <td><Tag st={o.status} />{o.ozon_status_raw && <div className="sub">{o.ozon_status_raw}</div>}</td><td>{o.agent_name}</td><td>{o.commission_amount != null ? mad(o.commission_amount) : "—"}</td>
       <td>{o.status === "waiting_pickup" && !o.pickup_date && <button className="btn sm" onClick={async () => { if (confirm("Supprimer ce colis ?")) { try { await api(`/orders/${o.id}`, { method: "DELETE" }); onChange(); } catch (x: any) { alert(x.message); } } }}>Supprimer</button>}
         {staff && ["returned", "refused", "cancelled"].includes(o.status) && <button className="btn sm" onClick={async () => { await api(`/orders/${o.id}/return-received`, { method: "POST", body: {} }); onChange(); }}>Retour reçu</button>}</td></tr>)}
@@ -102,7 +102,7 @@ export function Leads({ me, brandId, go, setPrefill }: P) {
     <div className="row"><span className="tag warn">Nouveaux : {n("new")}</span><span className="tag">À rappeler : {n("callback")}</span><span className="tag ok">Confirmés : {n("confirmed")}</span>
       <span className="tag">Taux de confirmation : {rows.length ? Math.round((n("confirmed") / rows.length) * 100) : 0}%</span></div>
     <div className="card scroll"><table><thead><tr><th>Reçu</th><th>Client</th><th>Ville</th><th>Produits</th><th>Prix</th><th>Statut</th><th>Agent</th><th>Actions</th></tr></thead><tbody>
-      {rows.map((l) => { const [lab, cls] = LEAD[l.status] || [l.status, ""]; return <tr key={l.id}><td>{l.created_at?.slice(5, 16)}</td><td>{l.customer_name}<br /><a href={`tel:${l.phone}`}>{l.phone}</a> · <a href={`https://wa.me/212${l.phone?.slice(1)}`}>WhatsApp</a></td><td>{l.city}</td>
+      {rows.map((l) => { const [lab, cls] = LEAD[l.status] || [l.status, ""]; return <tr key={l.id}><td>{l.created_at?.slice(5, 16)}</td><td>{l.customer_name}<br /><a href={`tel:${l.phone}`}>{l.phone}</a>{waLink(l.phone) && " · "}{waLink(l.phone) && <a href={waLink(l.phone)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}</td><td>{l.city}</td>
         <td>{JSON.parse(l.products_json || "[]").map((p: any) => p.code ? `${p.code}×${p.qty}` : `⚠ ${p.name}`).join(", ")}</td><td>{mad(l.price)}</td>
         <td><span className={"tag " + cls}>{lab}</span>{l.callback_at && <div className="sub">{l.callback_at}</div>}{l.ozon_status && <div><Tag st={l.ozon_status} /></div>}</td><td>{l.agent_name || <button className="btn sm" onClick={() => act(l.id, { action: "claim" })}>Prendre</button>}</td>
         <td><div className="row">{!["confirmed"].includes(l.status) && <>
