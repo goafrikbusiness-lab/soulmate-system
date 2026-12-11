@@ -16,7 +16,7 @@ function Login({ onDone }: { onDone: () => void }) {
   const go = async (e: React.FormEvent) => { e.preventDefault(); setErr("");
     try { if (f.setup) await api("/setup", { body: { name: f.name, phone: f.phone, password: f.password, brand: "Soulmate" } }); await api("/login", { body: f }); onDone(); } catch (x: any) { setErr(x.message); } };
   return <div style={{ display: "grid", placeItems: "center", minHeight: "100vh" }}><form className="card" style={{ width: 380 }} onSubmit={go}>
-    <h1>Soulmate COD</h1>{err && <div className="err">{err}</div>}
+    <img src="/logo-dark.png" alt="Soulmate" style={{ width: 220, alignSelf: "center" }} /><h1 style={{ textAlign: "center", fontSize: 22 }}>Gestion COD</h1>{err && <div className="err">{err}</div>}
     {f.setup && <div className="f"><label>Ton nom</label><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>}
     <div className="f"><label>Téléphone</label><input inputMode="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></div>
     <div className="f"><label>Mot de passe</label><input type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>
@@ -37,7 +37,7 @@ function App() {
   const go = (p: string) => (location.hash = p);
   const ctx = { me, brandId, brand: me.brands.find((b) => b.id === brandId), go, prefill, setPrefill };
   return <div className="shell">
-    <aside className="side"><div className="logo"><div><b>Soulmate</b><small>COD · Maroc · OzoneExpress</small></div></div>
+    <aside className="side"><div className="logo"><img src="/logo-light.png" alt="Soulmate" /><small>COD · Maroc · OzoneExpress</small></div>
       <nav className="nav">{NAV.filter((n) => n[2].includes(me.user.role)).map(([k, l]) => <a key={k} href={"#" + k} className={page === k ? "on" : ""} aria-current={page === k ? "page" : undefined}>{l}</a>)}</nav>
       <div className="me"><span>{me.user.name}<br /><small>{me.user.role}</small></span><button className="btn sm" onClick={async () => { await api("/logout", { method: "POST", body: {} }); setMe(false); }}>Sortir</button></div></aside>
     <main className="main">

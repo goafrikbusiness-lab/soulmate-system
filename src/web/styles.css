@@ -11,7 +11,7 @@ a{color:var(--accent-dk)}a:hover{color:var(--ink)}
 /* Barre latérale noire, comme le bandeau du site */
 .side{flex:1 1 240px;max-width:260px;background:var(--side);padding:26px 14px 22px;display:flex;flex-direction:column;gap:2px}
 .logo{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:0 12px 22px;margin-bottom:10px;border-bottom:1px solid #2A2622}
-.logo i{display:none}
+.logo i{display:none}.logo img{display:block;width:100%;max-width:200px;height:auto}
 .logo b{display:block;color:var(--side-ink);font:500 24px/1.1 var(--serif);letter-spacing:.12em;text-transform:uppercase}
 .logo small{display:block;margin-top:6px;color:var(--accent);font-size:11px;letter-spacing:.06em}
 .nav-h{padding:16px 12px 6px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--side-mute);font-weight:500}
