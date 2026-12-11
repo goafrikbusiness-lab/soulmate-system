@@ -22,3 +22,9 @@ export function waLink(phone?: string | null) {
   const n = waNumber(phone); if (!n) return "";
   return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? `https://wa.me/${n}` : `https://web.whatsapp.com/send?phone=${n}`;
 }
+/** Android : ouvre directement l'appli WhatsApp Business (com.whatsapp.w4b) ; repli sur wa.me si elle n'est pas installée.
+ *  Sur iPhone il n'y a pas de lien propre à Business : wa.me ouvre l'appli installée. Sur PC, WhatsApp Web marche aussi avec un compte Business. */
+export function waBusinessLink(phone?: string | null) {
+  const n = waNumber(phone); if (!n || !/Android/i.test(navigator.userAgent)) return "";
+  return `intent://send?phone=${n}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(`https://wa.me/${n}`)};end`;
+}
