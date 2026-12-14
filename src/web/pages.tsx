@@ -122,8 +122,13 @@ export function Stock({ brandId }: P) {
   useEffect(() => { load(); }, [load]);
   const styles = useMemo(() => { const m: Record<string, number> = {}; d.articles.forEach((a: any) => (m[a.style] = (m[a.style] || 0) + a.quantity)); return m; }, [d]);
   const adj = async (a: any, mode: string) => { const v = prompt(mode === "set" ? "Total réel compté" : "Quantité"); if (v == null) return; const note = prompt("Note (optionnel)") || ""; try { await api(`/articles/${a.id}/stock`, { body: { mode, qty: Number(v), note } }); load(); } catch (x: any) { alert(x.message); } };
+  const [edit, setEdit] = useState<any>(null);
+  const del = async (a: any) => {
+    if (!confirm(`Supprimer l'article ${a.code} (${a.style || ""} ${a.colour || ""}) ?\n\nIl disparaît du stock et des commandes, mais l'historique est gardé. Pour le récupérer : « + Article » avec le même code.`)) return;
+    try { await api(`/articles/${a.id}`, { method: "DELETE" }); load(); } catch (x: any) { alert(x.message); } };
   const rows = d.articles.filter((a: any) => (!style || a.style === style) && (!q || (a.code + a.style).toLowerCase().includes(q.toLowerCase())));
   return <><Head t="Vue du stock" s="Pièces par article, vitesse de vente et jours restants" />
+    {edit && <EditArticle a={edit} close={() => setEdit(null)} saved={() => { setEdit(null); load(); }} />}
     <div className="row">{Object.entries(styles).map(([s, n]) => <button key={s} className={"btn sm" + (style === s ? " pri" : "")} onClick={() => setStyle(style === s ? "" : s)}>{s} : {n as number}</button>)}</div>
     <div className="row"><input type="date" style={{ width: "auto" }} value={from} onChange={(e) => setFrom(e.target.value)} /><input type="date" style={{ width: "auto" }} value={to} onChange={(e) => setTo(e.target.value)} />
       <input style={{ maxWidth: 260 }} placeholder="Style ou code" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -131,9 +136,49 @@ export function Stock({ brandId }: P) {
     <div className="card scroll"><table><thead><tr><th>Style</th><th>Couleur</th><th>Code</th><th>Qté</th><th>Entrées</th><th>Sorties</th><th>Jours restants</th><th>Statut</th><th>À commander</th><th /></tr></thead><tbody>
       {rows.map((a: any) => <tr key={a.id}><td>{a.style}</td><td>{a.colour}</td><td>{a.code}</td><td><b>{a.quantity}</b></td><td>+{a.in_range}</td><td>−{a.out_range}</td>
         <td>{a.daysLeft == null ? "—" : a.daysLeft > 365 ? "365j+" : Math.round(a.daysLeft) + " j"}</td><td><span className={"tag " + (SC[a.status] || "")}>{a.status}</span></td><td>{a.restock}</td>
-        <td><div className="row"><button className="btn sm" onClick={() => adj(a, "add")}>+ Ajouter</button><button className="btn sm" onClick={() => adj(a, "remove")}>− Retirer</button><button className="btn sm" onClick={() => adj(a, "set")}>Fixer</button></div></td></tr>)}</tbody></table></div>
+        <td><div className="row"><button className="btn sm" onClick={() => adj(a, "add")}>+ Ajouter</button><button className="btn sm" onClick={() => adj(a, "remove")}>− Retirer</button><button className="btn sm" onClick={() => adj(a, "set")}>Fixer</button>
+          <button className="btn sm" onClick={() => setEdit(a)}>Modifier</button><button className="btn sm danger" onClick={() => del(a)}>Supprimer</button></div></td></tr>)}</tbody></table></div>
     <div className="card scroll"><b>Journal des mouvements</b><table><thead><tr><th>Date</th><th>Article</th><th>Type</th><th>Qté</th><th>Solde</th><th>Note</th></tr></thead><tbody>
       {d.log.map((m: any) => <tr key={m.id}><td>{m.movement_date}</td><td>{m.code}</td><td>{m.type}</td><td>{m.quantity_delta > 0 ? "+" : ""}{m.quantity_delta}</td><td>{m.balance_after}</td><td>{m.note}</td></tr>)}</tbody></table></div></>;
+}
+
+/** Fenêtre « Modifier l'article » : infos + quantité. Un changement de quantité passe par « Fixer » pour garder le journal. */
+function EditArticle({ a, close, saved }: { a: any; close: () => void; saved: () => void }) {
+  const showCost = a.unit_cost !== undefined; // seulement owner / admin
+  const [f, setF] = useState<any>({ code: a.code ?? "", style: a.style ?? "", colour: a.colour ?? "", quantity: String(a.quantity ?? 0),
+    selling_price: String(a.selling_price ?? ""), min_price: String(a.min_price ?? ""), unit_cost: String(a.unit_cost ?? ""), note: "" });
+  const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const set = (k: string, v: string) => setF((x: any) => ({ ...x, [k]: v }));
+  const qtyChanged = Number(f.quantity) !== Number(a.quantity);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr("");
+    if (!f.code.trim()) return setErr("Le code est obligatoire");
+    const qn = Number(f.quantity); if (!Number.isInteger(qn) || qn < 0) return setErr("Quantité invalide");
+    setBusy(true);
+    try {
+      await api(`/articles/${a.id}`, { method: "PUT", body: { code: f.code.trim(), style: f.style, colour: f.colour, selling_price: f.selling_price, min_price: f.min_price, ...(showCost ? { unit_cost: f.unit_cost } : {}) } });
+      if (qtyChanged) await api(`/articles/${a.id}/stock`, { body: { mode: "set", qty: qn, note: f.note || "Modification de l'article" } });
+      saved();
+    } catch (x: any) { setErr(x.message); setBusy(false); }
+  };
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && close(); addEventListener("keydown", k); return () => removeEventListener("keydown", k); }, [close]);
+  return <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+    <form className="card modal" onSubmit={save}>
+      <h2 style={{ margin: 0 }}>Modifier l'article</h2>
+      {err && <div className="err">{err}</div>}
+      <div className="grid2">
+        <Field l="Style (nom)"><input autoFocus value={f.style} onChange={(e) => set("style", e.target.value)} /></Field>
+        <Field l="Couleur"><input value={f.colour} onChange={(e) => set("colour", e.target.value)} /></Field>
+        <Field l="Code"><input value={f.code} onChange={(e) => set("code", e.target.value)} /></Field>
+        <Field l="Quantité en stock"><input type="number" min={0} step={1} value={f.quantity} onChange={(e) => set("quantity", e.target.value)} /></Field>
+        <Field l="Prix de vente (MAD)"><input type="number" min={0} step="any" value={f.selling_price} onChange={(e) => set("selling_price", e.target.value)} /></Field>
+        <Field l="Prix minimum (MAD)"><input type="number" min={0} step="any" value={f.min_price} onChange={(e) => set("min_price", e.target.value)} /></Field>
+        {showCost && <Field l="Coût d'achat (MAD)"><input type="number" min={0} step="any" value={f.unit_cost} onChange={(e) => set("unit_cost", e.target.value)} /></Field>}
+      </div>
+      {f.code.trim() !== a.code && <div className="warnbox">Le code change : mets le même SKU sur YouCan, sinon les nouveaux leads seront « produit à choisir ».</div>}
+      {qtyChanged && <Field l={`Note pour le journal (${a.quantity} → ${f.quantity || 0})`}><input placeholder="ex. Inventaire, pièce abîmée…" value={f.note} onChange={(e) => set("note", e.target.value)} /></Field>}
+      <div className="row" style={{ justifyContent: "flex-end" }}><button type="button" className="btn" onClick={close}>Annuler</button><button className="btn pri" disabled={busy}>{busy ? "…" : "Enregistrer"}</button></div>
+    </form></div>;
 }
 
 // ---------- Bon de livraison ----------
