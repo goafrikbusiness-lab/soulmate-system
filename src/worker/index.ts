@@ -246,6 +246,23 @@ app.post("/api/articles/:id/stock", async (c) => { // + Ajouter / − Retirer / 
   await movement(c.env.DB, { brand_id: a.brand_id, article_id: a.id, type: mode === "add" ? "in_restock" : "adjustment", delta, balance: a.quantity + delta, note: note || (mode === "add" ? "Restock received" : null) as any, by: u.id, date: todayMA() }).run();
   return c.json({ ok: true, quantity: a.quantity + delta });
 });
+app.put("/api/articles/:id", async (c) => { // Modifier : code, style, couleur, prix. La quantité passe par /stock (journal).
+  const u = c.get("user"), b = await c.req.json();
+  const a = await c.env.DB.prepare("SELECT * FROM articles WHERE id=?").bind(Number(c.req.param("id"))).first<any>();
+  if (!a || !brandOk(u, a.brand_id)) return c.json({ error: "Non autorisé" }, 403);
+  const code = String(b.code ?? a.code).trim();
+  if (!code) return c.json({ error: "Le code est obligatoire" }, 400);
+  if (code !== a.code) {
+    const dup = await c.env.DB.prepare("SELECT archived_at FROM articles WHERE brand_id=? AND code=? AND id<>?").bind(a.brand_id, code, a.id).first<any>();
+    if (dup) return c.json({ error: dup.archived_at ? `Le code ${code} appartient à un article supprimé` : `Le code ${code} existe déjà` }, 409);
+  }
+  const num = (v: any, old: number) => (v === undefined || v === "" || v === null || !Number.isFinite(Number(v)) || Number(v) < 0 ? old : Number(v));
+  const canCost = isOwner(u) || u.role === "admin"; // le coût d'achat reste caché aux autres rôles
+  await c.env.DB.prepare("UPDATE articles SET code=?, style=?, colour=?, selling_price=?, min_price=?, unit_cost=? WHERE id=?")
+    .bind(code, String(b.style ?? a.style ?? "").trim() || null, String(b.colour ?? a.colour ?? "").trim() || null,
+      num(b.selling_price, a.selling_price), num(b.min_price, a.min_price), canCost ? num(b.unit_cost, a.unit_cost) : a.unit_cost, a.id).run();
+  return c.json({ ok: true });
+});
 app.delete("/api/articles/:id", async (c) => { // masqué, jamais effacé
   const a = await c.env.DB.prepare("SELECT brand_id FROM articles WHERE id=?").bind(Number(c.req.param("id"))).first<any>();
   if (!a || !brandOk(c.get("user"), a.brand_id)) return c.json({ error: "Non autorisé" }, 403);
