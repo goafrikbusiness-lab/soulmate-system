@@ -58,7 +58,7 @@ th{text-align:left;color:var(--muted);font-weight:500;font-size:12px;letter-spac
 td{padding:11px 10px;border-bottom:1px solid #F0EAE1;vertical-align:top}
 tbody tr:hover td{background:#FBF8F4}
 .scroll{overflow-x:auto}.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.sug{position:absolute;z-index:5;left:0;right:0;top:100%;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 28px rgba(18,18,18,.12);overflow:hidden}
+.sug{position:absolute;z-index:5;max-height:320px;overflow-y:auto;left:0;right:0;top:100%;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 28px rgba(18,18,18,.12);overflow:hidden}
 .sug button{display:block;width:100%;text-align:left;min-height:44px;padding:0 14px;border:0;background:#fff;font:400 14px var(--sans);cursor:pointer}.sug button:hover{background:var(--accent-tint)}
 details summary{cursor:pointer;color:var(--muted)}
 @media(max-width:720px){.main{padding:18px}.grid2{grid-template-columns:1fr}.side{max-width:100%}h1{font-size:26px}}
@@ -67,3 +67,4 @@ details summary{cursor:pointer;color:var(--muted)}
 .modal-bg{position:fixed;inset:0;z-index:50;background:rgba(18,18,18,.45);display:flex;align-items:flex-start;justify-content:center;padding:6vh 16px;overflow-y:auto}
 .modal{width:100%;max-width:620px}
 .btn.danger{color:var(--bad);border-color:var(--bad-bg)}.btn.danger:hover{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+.sub.need{color:var(--warn);font-weight:500}

@@ -113,7 +113,10 @@ async function createOrder(env: Env, u: U, b: any) {
 
   const brand = await env.DB.prepare("SELECT * FROM brands WHERE id=?").bind(brandId).first<any>();
   const lines: (Line & { art: any })[] = [];
-  for (const it of b.items as { code: string; qty: number }[]) {
+  const wanted = (Array.isArray(b.items) ? b.items : []).filter((it: any) => String(it?.code ?? "").trim());
+  if (!wanted.length) return fail(400, "Ajoute au moins un code article");
+  for (const it of wanted as { code: string; qty: number }[]) {
+    if (!(Number(it.qty) >= 1)) return fail(400, `Quantité invalide pour ${it.code}`);
     const art = await env.DB.prepare("SELECT * FROM articles WHERE brand_id=? AND code=? AND archived_at IS NULL").bind(brandId, String(it.code).trim()).first<any>();
     if (!art) return fail(400, `Code inconnu : ${it.code}`);
     if (art.quantity < it.qty) return fail(400, `Stock insuffisant pour ${art.code} (${art.quantity} restantes)`);

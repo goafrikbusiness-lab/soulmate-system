@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { api, mad, statusLabel, waLink, waBusinessLink } from "./api.ts";
 import { SECTIONS, ROLES, ROLE_LABEL, ROLE_DEFAULTS } from "../shared/access.ts";
+import { matchCity, searchCities } from "../shared/city.ts";
 
 type P = { me: any; brandId: number; brand: any; go: (p: string) => void; prefill: any; setPrefill: (x: any) => void };
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Casablanca" }).format(new Date());
@@ -15,17 +16,22 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
   const [f, setF] = useState<any>(blank());
   const [cities, setCities] = useState<{ id: string; name: string }[]>([]); const [showSug, setShowSug] = useState(false);
   const [check, setCheck] = useState<any>(null); const [msg, setMsg] = useState<{ ok?: string; err?: string }>({}); const [rows, setRows] = useState<any[]>([]); const [busy, setBusy] = useState(false);
-  const [stock, setStock] = useState<Record<string, number>>({}); const staff = me.user.role !== "agent"; const [day, setDay] = useState(today());
+  const [stock, setStock] = useState<Record<string, number>>({}); const [arts, setArts] = useState<any[]>([]); const [cityHint, setCityHint] = useState(""); const staff = me.user.role !== "agent"; const [day, setDay] = useState(today());
   const refresh = useCallback(() => api(`/orders?brand_id=${brandId}&from=${day}&to=${day}`).then(setRows).catch(() => {}), [brandId, day]);
   useEffect(() => { api(`/cities?brand_id=${brandId}`).then(setCities).catch(() => setCities([])); }, [brandId]);
-  useEffect(() => { if (staff) api(`/stock?brand_id=${brandId}`).then((s) => setStock(Object.fromEntries(s.articles.map((a: any) => [a.code, a.quantity])))).catch(() => {}); }, [brandId]);
+  useEffect(() => { if (staff) api(`/stock?brand_id=${brandId}`).then((s) => { setArts(s.articles); setStock(Object.fromEntries(s.articles.map((a: any) => [a.code, a.quantity]))); }).catch(() => {}); }, [brandId]);
   useEffect(() => { refresh(); }, [refresh]);
-  useEffect(() => { if (prefill) { setF({ ...blank(), ...prefill }); setPrefill(null); } }, [prefill]);
-  const sug = useMemo(() => cities.filter((c) => c.name.toLowerCase().includes(f.city.toLowerCase())).slice(0, 8), [cities, f.city]);
+  useEffect(() => { if (prefill) { setF({ ...blank(), ...prefill, city_id: "" }); setCityHint(prefill.city ? String(prefill.city) : ""); setPrefill(null); } }, [prefill]);
+  // Lead YouCan : on choisit la ville Ozon toute seule si c'est sûr, sinon on ouvre la liste pour que l'agent choisisse (ex. quartier de Casablanca).
+  useEffect(() => { if (!cityHint || !cities.length) return; const m = matchCity(cityHint, cities);
+    if (m) { setF((x: any) => ({ ...x, city: m.name, city_id: m.id })); setCityHint(""); } else setShowSug(true); }, [cityHint, cities]);
+  const sug = useMemo(() => searchCities(f.city, cities), [cities, f.city]);
+  const goodItems = f.items.filter((i: any) => String(i.code || "").trim());
+  const missing = [!f.city_id && "la ville (choisis-la dans la liste Ozon)", !goodItems.length && "au moins un code article", f.items.some((i: any) => !String(i.code || "").trim() && i.hint) && "le code des produits YouCan"].filter(Boolean) as string[];
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
   const submit = async (e: React.FormEvent) => { e.preventDefault(); setMsg({}); setBusy(true);
-    try { const r = await api("/orders", { body: { ...f, brand_id: brandId, price: Number(f.price), items: f.items.filter((i: any) => i.code) } });
-      setMsg({ ok: `Colis créé : ${r.tracking}${r.pending_approval ? " (prix à valider par l'owner)" : ""}` }); setF(blank()); setCheck(null); refresh(); }
+    try { const r = await api("/orders", { body: { ...f, brand_id: brandId, price: Number(f.price), items: goodItems.map((i: any) => ({ code: String(i.code).trim(), qty: i.qty })) } });
+      setMsg({ ok: `Colis créé : ${r.tracking}${r.pending_approval ? " (prix à valider par l'owner)" : ""}` }); setF(blank()); setCityHint(""); setCheck(null); refresh(); }
     catch (x: any) { setMsg({ err: x.message }); } setBusy(false); };
   return <>
     <Head t="Nouvelle commande" s="Crée le colis chez OzoneExpress et sort les pièces du stock" />
@@ -38,16 +44,20 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
             <button type="button" className="btn" onClick={async () => { try { setCheck(await api(`/phone/check?phone=${encodeURIComponent(f.phone)}`)); } catch (x: any) { setCheck({ error: x.message }); } }}>Vérifier</button></div>
             {check && (check.error ? <span className="tag bad">{check.error}</span> : <span className="tag warn">{check.delivered} livrée(s), {check.returned} retournée(s) chez nous</span>)}</Field>
           <Field l="Ville (liste OzoneExpress)"><div style={{ position: "relative" }}>
-            <input value={f.city} onChange={(e) => { set("city", e.target.value); set("city_id", ""); setShowSug(true); }} onFocus={() => setShowSug(true)} onBlur={() => setTimeout(() => setShowSug(false), 150)} placeholder="Tape quelques lettres…" required />
-            {showSug && f.city && !f.city_id && <div className="sug">{sug.map((c) => <button type="button" key={c.id} onMouseDown={() => { set("city", c.name); set("city_id", c.id); setShowSug(false); }}>{c.name}</button>)}</div>}
-          </div>{!f.city_id && f.city && <span className="sub">Choisis une ville dans la liste.</span>}</Field>
+            <input value={f.city} onChange={(e) => { set("city", e.target.value); set("city_id", ""); setCityHint(""); setShowSug(true); }} onFocus={() => setShowSug(true)} onBlur={() => setTimeout(() => setShowSug(false), 150)} placeholder="Tape quelques lettres…" required />
+            {showSug && f.city && !f.city_id && <div className="sug">{sug.map((c) => <button type="button" key={c.id} onMouseDown={() => { set("city", c.name); set("city_id", c.id); setCityHint(""); setShowSug(false); }}>{c.name}</button>)}
+              {!sug.length && <div className="sub" style={{ padding: "10px 14px" }}>Aucune ville Ozon trouvée : tape un autre nom.</div>}</div>}
+          </div>{!f.city_id && f.city && <span className="sub">{cityHint ? `Ville du client : « ${cityHint} ». Ozon n'a pas ce nom exact (ou découpe en quartiers) : choisis dans la liste.` : "Choisis une ville dans la liste."}</span>}
+          {f.city_id && <span className="sub" style={{ color: "var(--ok)" }}>✓ Ville Ozon : {f.city}</span>}</Field>
           <Field l="Adresse"><textarea rows={3} value={f.address} onChange={(e) => set("address", e.target.value)} required /></Field>
         </div>
         <div className="f"><label>Articles</label>{f.items.map((it: any, i: number) => <div key={i} className="row" style={{ flexWrap: "nowrap" }}>
-          <input style={{ flex: 1 }} placeholder="Code article" value={it.code} onChange={(e) => set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, code: e.target.value } : x)))} />
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 4 }}><input list="art-codes" placeholder="Code article" value={it.code} onChange={(e) => set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, code: e.target.value } : x)))} />
+            {it.hint && <span className={"sub" + (it.code ? "" : " need")}>YouCan : {it.hint}{it.code ? "" : " → choisis le code"}</span>}</div>
           <input style={{ width: 90 }} type="number" min={1} value={it.qty} onChange={(e) => set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, qty: Number(e.target.value) } : x)))} />
           <span style={{ width: 120, fontWeight: 600, color: "var(--ok)" }}>{stock[it.code] !== undefined ? `Stock : ${stock[it.code]}` : ""}</span></div>)}
-          <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => set("items", [...f.items, { code: "", qty: 1 }])}>+ Ligne</button></div>
+          <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => set("items", [...f.items, { code: "", qty: 1 }])}>+ Ligne</button>
+          <datalist id="art-codes">{arts.map((a: any) => <option key={a.id} value={a.code}>{[a.style, a.colour, `stock ${a.quantity}`].filter(Boolean).join(" · ")}</option>)}</datalist></div>
         <div className="grid2">
           <Field l="Prix que le client paie (MAD)"><input type="number" value={f.price} onChange={(e) => set("price", e.target.value)} required /></Field>
           {staff && <Field l="Agent"><select value={f.agent_id} onChange={(e) => set("agent_id", e.target.value)}><option value="">— moi —</option>{me.agents.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>}
@@ -56,7 +66,8 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
         <div className="row"><label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={f.is_exchange} onChange={(e) => set("is_exchange", e.target.checked)} /> Échange (0 commission)</label>
           <label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={f.open} onChange={(e) => set("open", e.target.checked)} /> Le client peut ouvrir le colis</label></div>
         <Field l="Note pour le livreur"><input value={f.note} onChange={(e) => set("note", e.target.value)} /></Field>
-        <button className="btn pri" disabled={busy || !f.city_id}>{busy ? "Envoi…" : "Envoyer le colis"}</button>
+        <button className="btn pri" disabled={busy || missing.length > 0}>{busy ? "Envoi…" : "Envoyer le colis"}</button>
+        {missing.length > 0 && <span className="sub">Pour envoyer à Ozon, il manque : {missing.join(", ")}.</span>}
       </form>
     </div>
     <div className="card"><div className="row"><b>Mes commandes</b><input type="date" style={{ width: "auto" }} value={day} onChange={(e) => setDay(e.target.value)} />
@@ -94,8 +105,8 @@ export function Leads({ me, brandId, go, setPrefill }: P) {
   const load = useCallback(() => api(`/leads?brand_id=${brandId}`).then(setRows).catch((x) => setErr(x.message)), [brandId]);
   useEffect(() => { load(); }, [load]);
   const act = async (id: number, body: any) => { try { await api(`/leads/${id}/action`, { body }); load(); } catch (x: any) { alert(x.message); } };
-  const confirmLead = (l: any) => { const prods = JSON.parse(l.products_json || "[]"); if (l.needs_product) alert("Produit à choisir : le SKU YouCan ne correspond à aucun article.");
-    setPrefill({ customer_name: l.customer_name, phone: l.phone, address: l.address, city: l.city, price: String(l.price || ""), lead_id: l.id, items: prods.filter((p: any) => p.code).map((p: any) => ({ code: p.code, qty: p.qty })).concat([{ code: "", qty: 1 }]) }); go("new"); };
+  const confirmLead = (l: any) => { const prods = JSON.parse(l.products_json || "[]"); 
+    setPrefill({ customer_name: l.customer_name, phone: l.phone, address: l.address, city: l.city, price: String(l.price || ""), lead_id: l.id, items: prods.map((p: any) => ({ code: p.code || "", qty: p.qty || 1, hint: p.code ? "" : (p.name || p.sku || "produit") })).concat([{ code: "", qty: 1 }]) }); go("new"); };
   const n = (s: string) => rows.filter((r) => r.status === s).length;
   return <><Head t="Leads site web" s="Commandes reçues de YouCan à confirmer par téléphone" />
     {err && <div className="err">{err}</div>}
