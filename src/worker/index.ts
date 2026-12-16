@@ -218,6 +218,31 @@ app.patch("/api/orders/:id", async (c) => { // l'API Ozon n'a pas d'édition => 
   await c.env.DB.prepare("INSERT INTO reclamations (order_id,kind,new_values) VALUES (?,?,?)").bind(o.id, keys.join("+"), JSON.stringify(f)).run();
   return c.json({ ok: true, claim: "queued" });
 });
+app.put("/api/orders/:id/items", async (c) => { // le client ne veut plus qu'une partie : retirer des pièces (jamais en ajouter ici)
+  const u = c.get("user"); if (u.role === "agent") return c.json({ error: "Réservé à l'owner, l'admin et le bureau" }, 403);
+  const o = await ownOrder(c, Number(c.req.param("id"))); if (!o) return c.json({ error: "Non autorisé" }, 403);
+  if (["delivered", "returned", "refused", "cancelled", "return_received"].includes(o.status)) return c.json({ error: "Colis déjà terminé : modification impossible" }, 400);
+  const b = await c.req.json(), old = JSON.parse(o.items_json || "[]") as Line[];
+  const items = (Array.isArray(b.items) ? b.items : []) as { code: string; qty: number }[], next: Line[] = [], kept: number[] = [];
+  if (items.length !== old.length) return c.json({ error: "Le colis a changé entre-temps, recharge la page" }, 409);
+  for (let i = 0; i < old.length; i++) { // ligne par ligne, dans le même ordre que le colis
+    const prev = old[i], qty = Math.floor(Number(items[i]?.qty));
+    if (items[i]?.code !== prev.code) return c.json({ error: "Le colis a changé entre-temps, recharge la page" }, 409);
+    if (!(qty >= 0) || qty > prev.qty) return c.json({ error: `Quantité invalide pour ${prev.code} (max ${prev.qty})` }, 400);
+    kept.push(qty); if (qty > 0) next.push({ ...prev, qty });
+  }
+  if (!next.length) return c.json({ error: "Il faut garder au moins une pièce (sinon supprime ou annule le colis)" }, 400);
+  const price = Number(b.price); if (!(price > 0) && !(o.is_exchange && price === 0)) return c.json({ error: "Prix obligatoire" }, 400);
+  await c.env.DB.prepare("UPDATE orders SET items_json=?, cod_amount=? WHERE id=?").bind(JSON.stringify(next), price, o.id).run();
+  if (o.stock_deducted === 1) for (const [i, l] of old.entries()) { // les pièces retirées reviennent en stock, avec leur ligne au journal
+    const back = l.qty - kept[i]; if (back <= 0) continue;
+    await c.env.DB.prepare("UPDATE articles SET quantity=quantity+? WHERE id=?").bind(back, l.article_id).run();
+    const q = (await c.env.DB.prepare("SELECT quantity q FROM articles WHERE id=?").bind(l.article_id).first<any>()).q;
+    await movement(c.env.DB, { brand_id: o.brand_id, article_id: l.article_id, type: "adjustment", delta: back, balance: q, order_id: o.id, note: `Commande ${o.tracking_code} : ${back} pièce(s) retirée(s)`, by: u.id, date: todayMA() }).run();
+  }
+  await c.env.DB.prepare("INSERT INTO reclamations (order_id,kind,new_values) VALUES (?,?,?)").bind(o.id, "items+price", JSON.stringify({ items: next.map((l) => `${l.code}x${l.qty}`).join("+"), cod_amount: price })).run();
+  return c.json({ ok: true });
+});
 app.post("/api/orders/:id/return-received", async (c) => {
   const o = await ownOrder(c, Number(c.req.param("id"))); if (!o) return c.json({ error: "Non autorisé" }, 403);
   return c.json({ ok: await receiveReturn(c.env.DB, o.id, todayMA(), c.get("user").id) });

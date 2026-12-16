@@ -82,14 +82,46 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
   </>;
 }
 
+const DONE = ["delivered", "returned", "refused", "cancelled", "return_received"];
 function OrdersTable({ rows, me, onChange }: { rows: any[]; me: any; onChange: () => void }) {
-  const staff = me.user.role !== "agent";
+  const staff = me.user.role !== "agent"; const [editItems, setEditItems] = useState<any>(null);
   return <div className="scroll"><table><thead><tr><th>Tracking</th><th>Client</th><th>Ville</th><th>Articles</th><th>Prix</th><th>Statut</th><th>Agent</th><th>Commission</th><th /></tr></thead><tbody>
     {rows.map((o) => <tr key={o.id}><td>{o.tracking_code}</td><td>{o.customer_name}<br /><a href={`tel:${o.phone}`}>{o.phone}</a>{waLink(o.phone) && " · "}{waLink(o.phone) && <a href={waLink(o.phone)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}{waBusinessLink(o.phone) && <> · <a href={waBusinessLink(o.phone)}>WA Business</a></>}</td><td>{o.city}</td><td>{items(o.items_json)}</td><td>{mad(o.cod_amount)}{!o.price_approved && <span className="tag warn">À valider</span>}</td>
       <td><Tag st={o.status} />{o.ozon_status_raw && <div className="sub">{o.ozon_status_raw}</div>}</td><td>{o.agent_name}</td><td>{o.commission_amount != null ? mad(o.commission_amount) : "—"}</td>
-      <td>{o.status === "waiting_pickup" && !o.pickup_date && <button className="btn sm" onClick={async () => { if (confirm("Supprimer ce colis ?")) { try { await api(`/orders/${o.id}`, { method: "DELETE" }); onChange(); } catch (x: any) { alert(x.message); } } }}>Supprimer</button>}
+      <td>{staff && !DONE.includes(o.status) && <button className="btn sm" onClick={() => setEditItems(o)}>Articles</button>}
+        {o.status === "waiting_pickup" && !o.pickup_date && <button className="btn sm" onClick={async () => { if (confirm("Supprimer ce colis ?")) { try { await api(`/orders/${o.id}`, { method: "DELETE" }); onChange(); } catch (x: any) { alert(x.message); } } }}>Supprimer</button>}
         {staff && ["returned", "refused", "cancelled"].includes(o.status) && <button className="btn sm" onClick={async () => { await api(`/orders/${o.id}/return-received`, { method: "POST", body: {} }); onChange(); }}>Retour reçu</button>}</td></tr>)}
-    {!rows.length && <tr><td colSpan={9} className="sub">Aucune commande sur cette période.</td></tr>}</tbody></table></div>;
+    {!rows.length && <tr><td colSpan={9} className="sub">Aucune commande sur cette période.</td></tr>}</tbody></table>
+    {editItems && <EditItems o={editItems} close={() => setEditItems(null)} done={() => { setEditItems(null); onChange(); }} />}</div>;
+}
+
+/** Le client ne veut plus qu'une partie du colis : on retire des pièces, le stock les récupère, le prix suit l'offre. */
+function EditItems({ o, close, done }: { o: any; close: () => void; done: () => void }) {
+  const old = JSON.parse(o.items_json || "[]") as { code: string; qty: number }[];
+  const [lines, setLines] = useState(old.map((l) => ({ ...l })));
+  const [packs, setPacks] = useState<{ qty: number; price: number }[]>([]); const [price, setPrice] = useState(String(o.cod_amount ?? ""));
+  const [err, setErr] = useState(""); const [busy, setBusy] = useState(false); const [touched, setTouched] = useState(false);
+  useEffect(() => { api(`/stock?brand_id=${o.brand_id}`).then((s) => setPacks(s.pack_prices || [])).catch(() => {}); }, [o.brand_id]);
+  const pieces = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0), oldPieces = old.reduce((s, l) => s + l.qty, 0);
+  const packPrice = packs.find((p) => p.qty === pieces)?.price;
+  useEffect(() => { if (!touched && packPrice != null && pieces !== oldPieces && !o.is_exchange) setPrice(String(packPrice)); }, [packPrice, pieces]);
+  const save = async (e: React.FormEvent) => { e.preventDefault(); setErr(""); setBusy(true);
+    try { await api(`/orders/${o.id}/items`, { method: "PUT", body: { items: lines, price: Number(price) } }); done(); } catch (x: any) { setErr(x.message); } setBusy(false); };
+  return <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+    <form className="card modal" onSubmit={save}>
+      <h2 style={{ margin: 0 }}>Articles du colis {o.tracking_code}</h2>
+      <span className="sub">{o.customer_name} · {o.city}. Mets 0 ou « Retirer » pour enlever une pièce ; elle revient dans le stock.</span>
+      {err && <div className="err">{err}</div>}
+      {lines.map((l, i) => { const max = old[i].qty; return <div key={i} className="row" style={{ flexWrap: "nowrap", opacity: Number(l.qty) ? 1 : 0.5 }}>
+        <b style={{ flex: 1 }}>{l.code}</b>
+        <input style={{ width: 90 }} type="number" min={0} max={max} value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: Math.max(0, Math.min(max, Number(e.target.value) || 0)) } : x)))} />
+        <span className="sub" style={{ width: 60 }}>/ {max}</span>
+        <button type="button" className="btn sm" onClick={() => setLines(lines.map((x, j) => (j === i ? { ...x, qty: 0 } : x)))}>Retirer</button></div>; })}
+      <Field l="Nouveau prix que le client paie (MAD)"><input type="number" min={0} value={price} onChange={(e) => { setTouched(true); setPrice(e.target.value); }} required />
+        {packPrice != null && <span className="sub">Offre {pieces} pièce{pieces > 1 ? "s" : ""} : {packPrice} MAD</span>}</Field>
+      <div className="warnbox">OzoneExpress ne permet pas de modifier un colis par l'API : appelle ou écris à Ozon pour changer le prix ({price || "?"} MAD) et le contenu de ce colis.</div>
+      <div className="row" style={{ justifyContent: "flex-end" }}><button type="button" className="btn" onClick={close}>Annuler</button><button className="btn pri" disabled={busy || !pieces}>{busy ? "…" : "Enregistrer"}</button></div>
+    </form></div>;
 }
 
 // ---------- Suivi ----------
