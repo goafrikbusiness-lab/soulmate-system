@@ -15,10 +15,13 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
   const [f, setF] = useState<any>(blank());
   const [cities, setCities] = useState<{ id: string; name: string }[]>([]); const [showSug, setShowSug] = useState(false);
   const [check, setCheck] = useState<any>(null); const [msg, setMsg] = useState<{ ok?: string; err?: string }>({}); const [rows, setRows] = useState<any[]>([]); const [busy, setBusy] = useState(false);
-  const [stock, setStock] = useState<Record<string, number>>({}); const staff = me.user.role !== "agent"; const [day, setDay] = useState(today());
+  const [arts, setArts] = useState<any[]>([]); const [artSug, setArtSug] = useState<number | null>(null); const staff = me.user.role !== "agent"; const [day, setDay] = useState(today());
+  const stock = useMemo(() => Object.fromEntries(arts.map((a) => [a.code, a.quantity])) as Record<string, number>, [arts]);
+  const artName = (a: any) => [a.style, a.colour].filter(Boolean).join(" ");
+  const artMatches = (q: string) => { const t = q.trim().toLowerCase(); return arts.filter((a) => !t || `${a.code} ${artName(a)}`.toLowerCase().includes(t)).slice(0, 10); };
   const refresh = useCallback(() => api(`/orders?brand_id=${brandId}&from=${day}&to=${day}`).then(setRows).catch(() => {}), [brandId, day]);
   useEffect(() => { api(`/cities?brand_id=${brandId}`).then(setCities).catch(() => setCities([])); }, [brandId]);
-  useEffect(() => { if (staff) api(`/stock?brand_id=${brandId}`).then((s) => setStock(Object.fromEntries(s.articles.map((a: any) => [a.code, a.quantity])))).catch(() => {}); }, [brandId]);
+  useEffect(() => { api(`/stock?brand_id=${brandId}`).then((s) => setArts(s.articles || [])).catch(() => setArts([])); }, [brandId]);
   useEffect(() => { refresh(); }, [refresh]);
   useEffect(() => { if (prefill) { setF({ ...blank(), ...prefill }); setPrefill(null); } }, [prefill]);
   const sug = useMemo(() => cities.filter((c) => c.name.toLowerCase().includes(f.city.toLowerCase())).slice(0, 8), [cities, f.city]);
@@ -44,9 +47,17 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
           <Field l="Adresse"><textarea rows={3} value={f.address} onChange={(e) => set("address", e.target.value)} required /></Field>
         </div>
         <div className="f"><label>Articles</label>{f.items.map((it: any, i: number) => <div key={i} className="row" style={{ flexWrap: "nowrap" }}>
-          <input style={{ flex: 1 }} placeholder="Code article" value={it.code} onChange={(e) => set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, code: e.target.value } : x)))} />
+          <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+            <input style={{ width: "100%" }} placeholder="Code ou nom de l'article" value={it.code} autoComplete="off"
+              onChange={(e) => { set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, code: e.target.value } : x))); setArtSug(i); }}
+              onFocus={() => setArtSug(i)} onBlur={() => setTimeout(() => setArtSug((v) => (v === i ? null : v)), 150)} />
+            {artSug === i && stock[it.code] === undefined && artMatches(it.code).length > 0 && <div className="sug" style={{ maxHeight: 320, overflowY: "auto" }}>{artMatches(it.code).map((a) =>
+              <button type="button" key={a.id} onMouseDown={() => { set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, code: a.code } : x))); setArtSug(null); }}>
+                <b>{a.code}</b>{artName(a) && <> — {artName(a)}</>}{staff && <span className="sub"> · Stock : {a.quantity}</span>}</button>)}</div>}
+            {stock[it.code] !== undefined && <span className="sub">{artName(arts.find((a) => a.code === it.code))}</span>}
+          </div>
           <input style={{ width: 90 }} type="number" min={1} value={it.qty} onChange={(e) => set("items", f.items.map((x: any, j: number) => (j === i ? { ...x, qty: Number(e.target.value) } : x)))} />
-          <span style={{ width: 120, fontWeight: 600, color: "var(--ok)" }}>{stock[it.code] !== undefined ? `Stock : ${stock[it.code]}` : ""}</span></div>)}
+          <span style={{ width: 120, fontWeight: 600, color: "var(--ok)" }}>{staff && stock[it.code] !== undefined ? `Stock : ${stock[it.code]}` : ""}</span></div>)}
           <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => set("items", [...f.items, { code: "", qty: 1 }])}>+ Ligne</button></div>
         <div className="grid2">
           <Field l="Prix que le client paie (MAD)"><input type="number" value={f.price} onChange={(e) => set("price", e.target.value)} required /></Field>
