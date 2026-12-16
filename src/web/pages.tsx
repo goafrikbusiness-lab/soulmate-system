@@ -15,17 +15,22 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
   const [f, setF] = useState<any>(blank());
   const [cities, setCities] = useState<{ id: string; name: string }[]>([]); const [showSug, setShowSug] = useState(false);
   const [check, setCheck] = useState<any>(null); const [msg, setMsg] = useState<{ ok?: string; err?: string }>({}); const [rows, setRows] = useState<any[]>([]); const [busy, setBusy] = useState(false);
-  const [arts, setArts] = useState<any[]>([]); const [artSug, setArtSug] = useState<number | null>(null); const staff = me.user.role !== "agent"; const [day, setDay] = useState(today());
+  const [arts, setArts] = useState<any[]>([]); const [packs, setPacks] = useState<{ qty: number; price: number }[]>([]); const lastSug = React.useRef<string>(""); const [artSug, setArtSug] = useState<number | null>(null); const staff = me.user.role !== "agent"; const [day, setDay] = useState(today());
   const stock = useMemo(() => Object.fromEntries(arts.map((a) => [a.code, a.quantity])) as Record<string, number>, [arts]);
   const artName = (a: any) => [a.style, a.colour].filter(Boolean).join(" ");
   const artMatches = (q: string) => { const t = q.trim().toLowerCase(); return arts.filter((a) => !t || `${a.code} ${artName(a)}`.toLowerCase().includes(t)).slice(0, 10); };
   const refresh = useCallback(() => api(`/orders?brand_id=${brandId}&from=${day}&to=${day}`).then(setRows).catch(() => {}), [brandId, day]);
   useEffect(() => { api(`/cities?brand_id=${brandId}`).then(setCities).catch(() => setCities([])); }, [brandId]);
-  useEffect(() => { api(`/stock?brand_id=${brandId}`).then((s) => setArts(s.articles || [])).catch(() => setArts([])); }, [brandId]);
+  useEffect(() => { api(`/stock?brand_id=${brandId}`).then((s) => { setArts(s.articles || []); setPacks(s.pack_prices || []); }).catch(() => setArts([])); }, [brandId]);
   useEffect(() => { refresh(); }, [refresh]);
   useEffect(() => { if (prefill) { setF({ ...blank(), ...prefill }); setPrefill(null); } }, [prefill]);
   const sug = useMemo(() => cities.filter((c) => c.name.toLowerCase().includes(f.city.toLowerCase())).slice(0, 8), [cities, f.city]);
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
+  // Prix conseillé selon le nombre de pièces (Paramètres → Prix par nombre de pièces). Rempli tout seul tant que l'agent n'a pas tapé un autre prix.
+  const pieces = f.items.reduce((s: number, i: any) => s + (stock[i.code] !== undefined ? Number(i.qty) || 0 : 0), 0);
+  const packPrice = packs.find((p) => p.qty === pieces)?.price;
+  useEffect(() => { const sug = packPrice != null && !f.is_exchange ? String(packPrice) : "", prev = lastSug.current; lastSug.current = sug;
+    setF((x: any) => (x.price === "" || (prev !== "" && x.price === prev)) && x.price !== sug ? { ...x, price: sug } : x); }, [packPrice, f.is_exchange]);
   const submit = async (e: React.FormEvent) => { e.preventDefault(); setMsg({}); setBusy(true);
     try { const r = await api("/orders", { body: { ...f, brand_id: brandId, price: Number(f.price), items: f.items.filter((i: any) => i.code) } });
       setMsg({ ok: `Colis créé : ${r.tracking}${r.pending_approval ? " (prix à valider par l'owner)" : ""}` }); setF(blank()); setCheck(null); refresh(); }
@@ -60,7 +65,8 @@ export function NewOrder({ me, brandId, prefill, setPrefill }: P) {
           <span style={{ width: 120, fontWeight: 600, color: "var(--ok)" }}>{staff && stock[it.code] !== undefined ? `Stock : ${stock[it.code]}` : ""}</span></div>)}
           <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => set("items", [...f.items, { code: "", qty: 1 }])}>+ Ligne</button></div>
         <div className="grid2">
-          <Field l="Prix que le client paie (MAD)"><input type="number" value={f.price} onChange={(e) => set("price", e.target.value)} required /></Field>
+          <Field l="Prix que le client paie (MAD)"><input type="number" value={f.price} onChange={(e) => set("price", e.target.value)} required />
+            {packPrice != null && <span className="sub">Offre {pieces} pièce{pieces > 1 ? "s" : ""} : {packPrice} MAD</span>}</Field>
           {staff && <Field l="Agent"><select value={f.agent_id} onChange={(e) => set("agent_id", e.target.value)}><option value="">— moi —</option>{me.agents.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>}
         </div>
         {msg.err?.includes("raison") && <div className="warnbox"><b>Prix sous le minimum</b><input placeholder="Raison (échange, remise validée…)" value={f.price_reason} onChange={(e) => set("price_reason", e.target.value)} /></div>}
@@ -238,9 +244,21 @@ export function Settings({ brandId }: P) {
       <Field l="Seuil stock bas (jours)"><input type="number" value={s.low_stock_days ?? 7} onChange={(e) => set("low_stock_days", Number(e.target.value))} /></Field>
       <Field l="Colis bloqué après (jours)"><input type="number" value={s.stuck_days ?? 5} onChange={(e) => set("stuck_days", Number(e.target.value))} /></Field>
       </div>
+      <PackPrices v={s.pack_prices || []} onChange={(v) => set("pack_prices", v)} />
       <label><input type="checkbox" style={{ width: 18, minHeight: 0 }} checked={!!s.order_moves_stock} onChange={(e) => set("order_moves_stock", e.target.checked ? 1 : 0)} /> « Nouvelle commande » sort le stock</label>
       <div className="row"><button className="btn pri" onClick={() => save()}>Enregistrer</button><button className="btn" onClick={() => confirm("Régénérer le token ? L'ancien webhook cessera de marcher (reconnecte YouCan ensuite).") && save({ regenerate_webhook: true })}>Régénérer le token webhook</button></div></div>
     <YoucanCard s={s} brandId={brandId} hook={hook} reload={load} /></>;
+}
+
+function PackPrices({ v, onChange }: { v: { qty: any; price: any }[]; onChange: (v: any[]) => void }) {
+  const up = (i: number, k: string, val: string) => onChange(v.map((p, j) => (j === i ? { ...p, [k]: val } : p)));
+  return <div className="f"><label>Prix par nombre de pièces (offre)</label>
+    <span className="sub">Ex. 1 pièce = 199, 2 pièces = 299. Le prix se remplit tout seul dans « Nouvelle commande », et ce prix n'est pas « sous le minimum ».</span>
+    {v.map((p, i) => <div key={i} className="row" style={{ flexWrap: "nowrap" }}>
+      <input style={{ width: 90 }} type="number" min={1} value={p.qty} onChange={(e) => up(i, "qty", e.target.value)} /><span>pièce(s) =</span>
+      <input style={{ width: 120 }} type="number" min={0} value={p.price} onChange={(e) => up(i, "price", e.target.value)} /><span>MAD</span>
+      <button type="button" className="btn sm" onClick={() => onChange(v.filter((_, j) => j !== i))}>Retirer</button></div>)}
+    <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => onChange([...v, { qty: (v.length ? Math.max(...v.map((p) => Number(p.qty) || 0)) : 0) + 1, price: "" }])}>+ Offre</button></div>;
 }
 
 function YoucanCard({ s, brandId, hook, reload }: { s: any; brandId: number; hook: string; reload: () => void }) {

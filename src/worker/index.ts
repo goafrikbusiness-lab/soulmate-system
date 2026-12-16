@@ -51,6 +51,17 @@ app.post("/api/leads/webhook", async (c) => {
   c.executionCtx.waitUntil(handleYoucanOrder(c.env, brand.id, body).catch((e) => setSetting(c.env, "last_webhook_error", new Date().toISOString() + " " + String(e))));
   return c.json({ ok: true });
 });
+/** Prix par nombre de pièces (offre : 1 pièce = 199, 2 pièces = 299…), par marque. */
+async function getPacks(env: Env, brandId: number): Promise<{ qty: number; price: number }[]> {
+  const r = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind(`pack_prices:${brandId}`).first<any>();
+  try { return cleanPacks(JSON.parse(r?.value || "[]")); } catch { return []; }
+}
+function cleanPacks(x: unknown): { qty: number; price: number }[] {
+  if (!Array.isArray(x)) return [];
+  const m = new Map<number, number>();
+  for (const p of x as any[]) { const q = Math.floor(Number(p?.qty)), pr = Number(p?.price); if (q >= 1 && pr > 0) m.set(q, pr); }
+  return [...m].map(([qty, price]) => ({ qty, price })).sort((a, b) => a.qty - b.qty);
+}
 const setSetting = (env: Env, key: string, value: string) => env.DB.prepare("INSERT INTO app_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(key, value).run();
 
 app.use("/api/*", async (c, next) => {
@@ -123,7 +134,9 @@ async function createOrder(env: Env, u: U, b: any) {
   const codesKey = lines.map((l) => `${l.code}x${l.qty}`).sort().join("+");
   const combos = (await env.DB.prepare("SELECT * FROM combos WHERE brand_id=?").bind(brandId).all<any>()).results;
   const combo = combos.find((x) => JSON.parse(x.items_json).map((i: any) => `${i.code}x${i.qty}`).sort().join("+") === codesKey);
-  const minTotal = combo ? combo.price : lines.reduce((s, l) => s + l.art.min_price * l.qty, 0);
+  const pieces = lines.reduce((s, l) => s + l.qty, 0);
+  const pack = (await getPacks(env, brandId)).find((p) => p.qty === pieces);
+  const minTotal = combo ? combo.price : pack ? pack.price : lines.reduce((s, l) => s + l.art.min_price * l.qty, 0);
   const couponTotal = lines.every((l) => l.art.coupon_price != null) ? lines.reduce((s, l) => s + l.art.coupon_price * l.qty, 0) : null;
   const prev = await env.DB.prepare("SELECT COUNT(*) n FROM orders WHERE phone=? AND status='delivered'").bind(phone).first<any>();
   const couponOk = couponTotal != null && prev!.n > 0 && price >= couponTotal;
@@ -223,7 +236,7 @@ app.get("/api/stock", async (c) => {
     FROM articles a WHERE a.brand_id=? AND a.archived_at IS NULL ORDER BY a.style, a.colour`).bind(addDays(today, -14), addDays(today, -7), from, to, from, to, brandId).all<any>()).results;
   const rows = arts.map((a) => ({ ...a, ...stockStatus({ quantity: a.quantity, salesLast14: a.s14, lowDays: brand.low_stock_days }), restock: restockSuggestion(a.s7, a.s14, a.quantity), unit_cost: isOwner(u) || u.role === "admin" ? a.unit_cost : undefined }));
   const log = (await c.env.DB.prepare("SELECT m.*, a.code FROM stock_movements m JOIN articles a ON a.id=m.article_id WHERE m.brand_id=? AND m.movement_date BETWEEN ? AND ? ORDER BY m.id DESC LIMIT 300").bind(brandId, from, to).all<any>()).results;
-  return c.json({ articles: rows, log });
+  return c.json({ articles: rows, log, pack_prices: await getPacks(c.env, brandId) });
 });
 app.post("/api/articles", async (c) => {
   const u = c.get("user"), b = await c.req.json(); if (!brandOk(u, b.brand_id)) return c.json({ error: "Non autorisé" }, 403);
@@ -398,7 +411,7 @@ app.get("/api/settings/:brandId", async (c) => {
   const q = await c.env.DB.prepare("SELECT SUM(done_at IS NULL AND attempts<5) pending, SUM(done_at IS NULL AND attempts>=5) failed FROM youcan_updates WHERE brand_id=?").bind(id).first<any>();
   const lastErr = await c.env.DB.prepare("SELECT youcan_order_id, kind, value, last_error FROM youcan_updates WHERE brand_id=? AND done_at IS NULL AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1").bind(id).first<any>();
   const diag = Object.fromEntries((await c.env.DB.prepare("SELECT key, substr(value,1,400) value FROM app_settings WHERE key IN ('last_webhook','last_webhook_error','youcan_fetch_error','youcan_signature_mismatch')").all<any>()).results.map((r) => [r.key, r.value]));
-  return c.json({ ...b, youcan_client_ready: !!(c.env.YOUCAN_CLIENT_ID && c.env.YOUCAN_CLIENT_SECRET), youcan_queue: { pending: q?.pending ?? 0, failed: q?.failed ?? 0, last_error: lastErr }, youcan_diag: diag }); // les clés ne sont JAMAIS renvoyées
+  return c.json({ ...b, pack_prices: await getPacks(c.env, id), youcan_client_ready: !!(c.env.YOUCAN_CLIENT_ID && c.env.YOUCAN_CLIENT_SECRET), youcan_queue: { pending: q?.pending ?? 0, failed: q?.failed ?? 0, last_error: lastErr }, youcan_diag: diag }); // les clés ne sont JAMAIS renvoyées
 });
 app.put("/api/settings/:brandId", async (c) => {
   const b = await c.req.json(), id = Number(c.req.param("brandId")), set: Record<string, any> = {};
@@ -407,6 +420,7 @@ app.put("/api/settings/:brandId", async (c) => {
   if (b.ozon_api_key) set.ozon_api_key_enc = await encrypt(b.ozon_api_key, c.env.ENCRYPTION_KEY);
   if (b.youcan_token) set.youcan_token_enc = await encrypt(b.youcan_token, c.env.ENCRYPTION_KEY);
   if (b.regenerate_webhook) set.webhook_token = randomToken();
+  if (b.pack_prices !== undefined) await setSetting(c.env, `pack_prices:${id}`, JSON.stringify(cleanPacks(b.pack_prices)));
   const ks = Object.keys(set); if (ks.length) await c.env.DB.prepare(`UPDATE brands SET ${ks.map((k) => `${k}=?`).join(",")} WHERE id=?`).bind(...ks.map((k) => set[k]), id).run();
   return c.json({ ok: true });
 });
