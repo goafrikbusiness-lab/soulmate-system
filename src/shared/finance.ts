@@ -57,3 +57,19 @@ export function articleProfits(ids: number[], sentOrders: Item[][], deliveredOrd
   }
   return [...m.values()];
 }
+
+export type Arrival = { name: string; cost: number | null; qty: Record<string, number> };
+/** Historique d'avant l'app. delivered = pièces livrées jusqu'à `date` incluse ; après, l'app compte elle-même. workshop = pièces encore à l'atelier, pas encore dans le stock. */
+export type ArrivalBook = { date: string; arrivals: Arrival[]; free: Record<string, number>; workshop: Record<string, number>; delivered: Record<string, number> };
+
+export function cleanBook(x: any, ids: number[], today: string): ArrivalBook {
+  const n = (v: unknown) => { const k = Math.floor(Number(v)); return k > 0 && k < 1e6 ? k : 0; };
+  const map = (o: any) => Object.fromEntries(ids.map((id) => [id, n(o?.[id])]).filter(([, v]) => v)) as Record<string, number>;
+  return { date: /^\d{4}-\d{2}-\d{2}$/.test(x?.date) ? x.date : today, free: map(x?.free), workshop: map(x?.workshop), delivered: map(x?.delivered),
+    arrivals: (Array.isArray(x?.arrivals) ? x.arrivals : []).slice(0, 100).map((a: any, i: number) => ({ name: String(a?.name ?? "").trim().slice(0, 60) || `Arrivage ${i + 1}`, cost: Number(a?.cost) > 0 ? r2(Number(a.cost)) : null, qty: map(a?.qty) })) };
+}
+/** En cours = tout ce qui est arrivé et qui n'est ni en stock, ni à l'atelier, ni donné, ni livré. */
+export function arrivalLine(b: ArrivalBook, id: number, stock: number, deliveredAfter: number) {
+  const total = b.arrivals.reduce((s, a) => s + (Number(a.qty[id]) || 0), 0), delivered = (Number(b.delivered[id]) || 0) + deliveredAfter;
+  return { total, delivered, transit: total - stock - (Number(b.workshop[id]) || 0) - (Number(b.free[id]) || 0) - delivered };
+}

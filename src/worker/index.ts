@@ -6,7 +6,7 @@ import { ozonCall, ozonCities, deepFind } from "./lib/ozon.ts";
 import { reserve, release, movement, receiveReturn, type Line } from "./lib/stock.ts";
 import { syncOzon, freezeWeek } from "./lib/sync.ts";
 import { allowedSections, routeSections, cleanSections, ROLES } from "../shared/access.ts";
-import { financeSummary, articleProfits, isExpenseCategory } from "../shared/finance.ts";
+import { financeSummary, articleProfits, isExpenseCategory, cleanBook } from "../shared/finance.ts";
 import { getToken, fetchOrder, parseOrder, signatureOk, saveTokens, enqueueYoucan, processYoucanQueue } from "./lib/youcan.ts";
 
 type U = { id: number; name: string; role: "owner" | "admin" | "office" | "agent"; brands: number[]; pages: string[] };
@@ -467,6 +467,26 @@ app.get("/api/finance", async (c) => {
   return c.json({ delivered: delivered.length, summary: financeSummary(delivered.reduce((s, o) => s + o.paid, 0), by), expenses,
     articles: arts.map((a) => ({ id: a.id, code: a.code, name: [a.style, a.colour].filter(Boolean).join(" "), archived: !!a.archived_at })),
     by_article: rows.map((r) => ({ ...r, code: r.id ? info.get(r.id)?.code ?? "?" : "Non réparti", name: [info.get(r.id)?.style, info.get(r.id)?.colour].filter(Boolean).join(" ") })) });
+});
+async function getBook(env: Env, brandId: number) {
+  const arts = (await env.DB.prepare("SELECT id,code,style,colour,quantity,archived_at FROM articles WHERE brand_id=? ORDER BY code").bind(brandId).all<any>()).results;
+  const r = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind(`arrivals:${brandId}`).first<any>();
+  let raw: any = null; try { raw = JSON.parse(r?.value ?? "null"); } catch { /* valeur illisible : on repart de zéro */ }
+  return { arts, book: cleanBook(raw, arts.map((a) => a.id), todayMA()) };
+}
+app.get("/api/finance/arrivals", async (c) => {
+  const brandId = Number(c.req.query("brand_id")); if (!brandOk(c.get("user"), brandId)) return c.json({ error: "Non autorisé" }, 403);
+  const { arts, book } = await getBook(c.env, brandId), after: Record<string, number> = {};
+  const rows = (await c.env.DB.prepare("SELECT items_json FROM orders WHERE brand_id=? AND status='delivered' AND deleted_at IS NULL AND delivery_date>?").bind(brandId, book.date).all<any>()).results;
+  for (const o of rows) for (const l of JSON.parse(o.items_json || "[]") as Line[]) after[l.article_id] = (after[l.article_id] || 0) + l.qty;
+  const used = (id: number) => book.arrivals.some((a) => a.qty[id]);
+  return c.json({ book, articles: arts.filter((a) => !a.archived_at || used(a.id)).map((a) => ({ id: a.id, code: a.code, name: [a.style, a.colour].filter(Boolean).join(" "), quantity: a.quantity, delivered_after: after[a.id] || 0 })) });
+});
+app.put("/api/finance/arrivals", async (c) => {
+  const b = await c.req.json(), brandId = Number(b.brand_id); if (!brandId || !brandOk(c.get("user"), brandId)) return c.json({ error: "Non autorisé" }, 403);
+  const { arts } = await getBook(c.env, brandId);
+  await setSetting(c.env, `arrivals:${brandId}`, JSON.stringify(cleanBook(b.book, arts.map((a) => a.id), todayMA())));
+  return c.json({ ok: true });
 });
 app.post("/api/finance/expenses", async (c) => {
   const u = c.get("user"), b = await c.req.json(), brandId = Number(b.brand_id); if (!brandId || !brandOk(u, brandId)) return c.json({ error: "Non autorisé" }, 403);

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { api, mad, statusLabel, waLink, waBusinessLink } from "./api.ts";
 import { SECTIONS, ROLES, ROLE_LABEL, ROLE_DEFAULTS } from "../shared/access.ts";
-import { EXPENSE_CATEGORIES, adsTva, expenseTotal } from "../shared/finance.ts";
+import { EXPENSE_CATEGORIES, adsTva, expenseTotal, arrivalLine } from "../shared/finance.ts";
 
 type P = { me: any; brandId: number; brand: any; go: (p: string) => void; prefill: any; setPrefill: (x: any) => void };
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Casablanca" }).format(new Date());
@@ -298,6 +298,7 @@ export function Finance({ brandId }: P) {
       {[["Production", s.production], ["Transport", s.transport], ["Emballage", s.packaging], ["Ads (HT)", s.ads_ht], ["TVA 20 % sur les ads", s.ads_tva], ["Autre", s.other]].map(([l, v]) => <tr key={l}><td>{l}</td><td className="num">− {mad(v)}</td></tr>)}
       <tr><td><b>Bénéfice</b></td><td className="num"><b>{mad(s.profit)}</b></td></tr></tbody></table></div>}
     {d && <ArticleProfits rows={d.by_article} s={s} />}
+    <Arrivals key={brandId} brandId={brandId} />
     <form className="card" onSubmit={save}><b>{f.id ? "Modifier la charge" : "Ajouter une charge"}</b>{formErr && <div className="err">{formErr}</div>}
       <div className="grid2">
         <Field l="Type"><select value={f.category} onChange={(e) => set("category", e.target.value)}>{EXPENSE_CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</select></Field>
@@ -317,6 +318,31 @@ export function Finance({ brandId }: P) {
       {d.expenses.map((x: any) => <tr key={x.id}><td>{x.date}</td><td>{label(x.category)}</td><td>{x.article_ids.length ? x.article_ids.map(codeOf).join(", ") : "Tous"}</td><td>{mad(x.amount)}{x.usd != null && <div className="sub">{x.usd} USD × {x.rate}</div>}</td><td><b>{mad(expenseTotal(x.category, x.amount))}</b></td><td>{x.note}</td>
         <td><div className="row"><button className="btn sm" onClick={() => { setF({ ...x, currency: x.usd != null ? "USD" : "MAD", amount: String(x.usd ?? x.amount), rate: x.rate != null ? String(x.rate) : savedRate(), note: x.note || "" }); setFormErr(""); }}>Modifier</button><button className="btn sm danger" onClick={() => del(x)}>Supprimer</button></div></td></tr>)}
       {!d.expenses.length && <tr><td colSpan={7} className="sub">Aucune charge sur cette période.</td></tr>}</tbody></table></div>}</>;
+}
+
+/** Arrivages : ce qui est arrivé par article, et où sont les pièces aujourd'hui. Les cases sont modifiables, le reste est calculé. */
+function Arrivals({ brandId }: { brandId: number }) {
+  const [d, setD] = useState<any>(null); const [b, setB] = useState<any>(null); const [err, setErr] = useState(""); const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api(`/finance/arrivals?brand_id=${brandId}`).then((x) => { setD(x); setB(x.book); }).catch((x) => setErr(x.message)), [brandId]);
+  useEffect(() => { load(); }, [load]);
+  if (!b) return err ? <div className="err">{err}</div> : null;
+  const edit = (x: any) => { setMsg(""); setB({ ...b, ...x }); };
+  const arr = (i: number, x: any) => edit({ arrivals: b.arrivals.map((a: any, j: number) => (j === i ? { ...a, ...x } : a)) });
+  const cell = (label: string, v: any, on: (v: string) => void) => <input aria-label={label} type="number" min={0} style={{ width: 84, minHeight: 36, padding: "0 8px", textAlign: "right" }} value={v ?? ""} onChange={(e) => on(e.target.value)} />;
+  const lines = d.articles.map((a: any) => ({ a, ...arrivalLine(b, a.id, a.quantity, a.delivered_after) }));
+  const sum = (f: (l: any) => number) => lines.reduce((s: number, l: any) => s + f(l), 0), of = (k: string) => sum((l) => Number(b[k][l.a.id]) || 0);
+  const save = async () => { setErr(""); setMsg(""); setBusy(true); try { await api("/finance/arrivals", { method: "PUT", body: { brand_id: brandId, book: b } }); await load(); setMsg("Arrivages enregistrés"); } catch (x: any) { setErr(x.message); } finally { setBusy(false); } };
+  return <div className="card scroll"><b>Arrivages</b><span className="sub">En cours = arrivé − stock − atelier − gratuit − livré. « Atelier » : pièces finies pas encore ajoutées au stock.</span>
+    {err && <div className="err">{err}</div>}{msg && <div className="okmsg">{msg}</div>}
+    <table className="nums"><thead><tr><th>Article</th>{b.arrivals.map((a: any, i: number) => <th key={i}>{a.name}<br /><button type="button" className="btn sm" aria-label={`Retirer ${a.name}`} onClick={() => confirm(`Retirer ${a.name} ?`) && edit({ arrivals: b.arrivals.filter((_: any, j: number) => j !== i) })}>×</button></th>)}
+      <th>Total arrivé</th><th>Stock (app)</th><th>Atelier</th><th>Gratuit (influs, UGC)</th><th>Livrées au {b.date.split("-").reverse().join("/")}</th><th>Livrées total</th><th>En cours</th></tr></thead><tbody>
+      {lines.map(({ a, total, delivered, transit }: any) => <tr key={a.id}><td><b>{a.code}</b><div className="sub">{a.name}</div></td>
+        {b.arrivals.map((x: any, i: number) => <td key={i}>{cell(`${x.name} ${a.code}`, x.qty[a.id], (v) => arr(i, { qty: { ...x.qty, [a.id]: v } }))}</td>)}
+        <td><b>{total}</b></td><td>{a.quantity}</td>{["workshop", "free", "delivered"].map((k) => <td key={k}>{cell(`${k} ${a.code}`, b[k][a.id], (v) => edit({ [k]: { ...b[k], [a.id]: v } }))}</td>)}
+        <td><b>{delivered}</b></td><td>{transit < 0 ? <span className="tag bad">Écart {transit}</span> : <b>{transit}</b>}</td></tr>)}
+      <tr><td><b>Total</b></td>{b.arrivals.map((x: any, i: number) => <td key={i}><b>{sum((l) => Number(x.qty[l.a.id]) || 0)}</b></td>)}<td><b>{sum((l) => l.total)}</b></td><td><b>{sum((l) => l.a.quantity)}</b></td><td><b>{of("workshop")}</b></td><td><b>{of("free")}</b></td><td><b>{of("delivered")}</b></td><td><b>{sum((l) => l.delivered)}</b></td><td><b>{sum((l) => l.transit)}</b></td></tr>
+      {!!b.arrivals.length && <tr><td>Coût production (MAD)<div className="sub">total de l'arrivage</div></td>{b.arrivals.map((x: any, i: number) => { const n = sum((l) => Number(x.qty[l.a.id]) || 0); return <td key={i}>{cell(`Coût ${x.name}`, x.cost, (v) => arr(i, { cost: v }))}{Number(x.cost) > 0 && n > 0 && <div className="sub">{mad(Number(x.cost) / n)} / pièce</div>}</td>; })}<td colSpan={7} /></tr>}</tbody></table>
+    <div className="row"><button type="button" className="btn" onClick={() => edit({ arrivals: [...b.arrivals, { name: `Arrivage ${b.arrivals.length + 1}`, cost: null, qty: {} }] })}>+ Arrivage</button><button type="button" className="btn pri" disabled={busy} onClick={save}>{busy ? "…" : "Enregistrer"}</button></div></div>;
 }
 
 /** Une ligne par article : pièces sorties / livrées, part de chaque charge, coût et bénéfice. */

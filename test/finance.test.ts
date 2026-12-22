@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { financeSummary, expenseTotal, articleProfits } from "../src/shared/finance.ts";
+import { financeSummary, expenseTotal, articleProfits, cleanBook, arrivalLine } from "../src/shared/finance.ts";
 import { allowedSections, routeSections } from "../src/shared/access.ts";
 
 test("bénéfice : TVA 20 % sur les ads uniquement", () => {
@@ -31,4 +31,11 @@ test("par article : charge commune partagée selon les pièces sorties", () => {
 test("par article : rien de sorti => ligne « non réparti », total conservé", () => {
   const rows = articleProfits([1], [], [], [{ category: "other", amount: 50 }]);
   assert.equal(rows.find((r) => r.id === 0)?.profit, -50); assert.equal(rows.find((r) => r.id === 1)?.profit, 0);
+});
+
+test("arrivages : en cours = arrivé − stock − atelier − gratuit − livré", () => {
+  const b = cleanBook({ date: "2026-12-22", arrivals: [{ qty: { 3: 7 } }, { qty: { 3: 45 } }, { qty: { 3: "55", 99: 4 } }], free: { 3: 5 }, workshop: { 3: 10 }, delivered: { 3: 62 } }, [3], "2026-01-01");
+  assert.deepEqual(b.arrivals[2], { name: "Arrivage 3", cost: null, qty: { 3: 55 } });
+  assert.deepEqual(arrivalLine(b, 3, 22, 0), { total: 107, delivered: 62, transit: 8 });
+  assert.deepEqual(arrivalLine(b, 3, 22, 3), { total: 107, delivered: 65, transit: 5 });
 });
