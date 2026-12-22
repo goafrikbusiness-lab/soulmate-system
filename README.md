@@ -7,10 +7,11 @@ Version adaptée du cahier des charges « COD Store Management System » pour **
 Auth (cookie httpOnly), rôles, multi-marques · Nouvelle commande (nonce anti double envoi, stock réservé AVANT Ozon puis rendu si Ozon refuse, contrôle prix mini/combo/coupon) ·
 Suivi (filtres, bloqués, retour reçu = stock rendu une seule fois) · Leads YouCan (webhook + token, SKU inconnu = « produit à choisir », doublons) ·
 Bon de livraison (add-delivery-note → add-parcel → save) · Stock (+/−/fixer, journal, jours restants, statuts, à commander) · Rapport hebdo (règles Dim→Sam / Lun→Dim, gel dimanche) ·
+Finance (encaissé des colis livrés − charges saisies à la main, TVA 20 % sur les ads) ·
 Paramètres (clés chiffrées AES-GCM, jamais renvoyées au navigateur) · Cron toutes les 10 min (sync Ozon) + gel hebdo.
 
 ## Pas encore fait (phase 2)
-Réclamations automatiques Ozon (la modif est enregistrée + mise en file `reclamations`), blacklist Ozon, import BL PDF/Excel, page Finance (profit, commissions payées, dépenses, virements),
+Réclamations automatiques Ozon (la modif est enregistrée + mise en file `reclamations`), blacklist Ozon, import BL PDF/Excel, commissions payées et virements,
 PDF hebdo WhatsApp, sync YouCan par API (le webhook suffit pour démarrer), Combos/prix par style en UI, produits & variantes complets, restock PDF.
 
 ## Déploiement

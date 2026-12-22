@@ -67,3 +67,7 @@ details summary{cursor:pointer;color:var(--muted)}
 .modal-bg{position:fixed;inset:0;z-index:50;background:rgba(18,18,18,.45);display:flex;align-items:flex-start;justify-content:center;padding:6vh 16px;overflow-y:auto}
 .modal{width:100%;max-width:620px}
 .btn.danger{color:var(--bad);border-color:var(--bad-bg)}.btn.danger:hover{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+
+/* Page Finance */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px}
+.stat{gap:4px;padding:18px 20px}.stat b{font:500 24px/1.25 var(--serif)}.num{text-align:right;white-space:nowrap}

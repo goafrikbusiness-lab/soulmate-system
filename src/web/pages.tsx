@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { api, mad, statusLabel, waLink, waBusinessLink } from "./api.ts";
 import { SECTIONS, ROLES, ROLE_LABEL, ROLE_DEFAULTS } from "../shared/access.ts";
+import { EXPENSE_CATEGORIES, adsTva, expenseTotal } from "../shared/finance.ts";
 
 type P = { me: any; brandId: number; brand: any; go: (p: string) => void; prefill: any; setPrefill: (x: any) => void };
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Casablanca" }).format(new Date());
@@ -254,6 +255,54 @@ export function Weekly({ me, brandId }: P) {
     <div className="card scroll"><table><thead><tr><th>Agent</th><th>Confirmées</th><th>Livrées</th><th>Retournées</th><th>En route</th><th>Taux</th><th>Commission</th><th>Bonus équipe</th><th>Salaire</th><th>Total</th>{owner && <><th>Pub (TTC)</th><th>CPA</th></>}</tr></thead><tbody>
       {d.rows.map((r: any) => <tr key={r.agent_id}><td>{r.agent}</td><td>{r.confirmed}</td><td>{r.delivered}</td><td>{r.returned}</td><td>{r.on_the_way}</td><td>{r.rate}%</td><td>{mad(r.commission)}</td><td>{mad(r.team_bonus)}</td><td>{mad(r.salary)}</td><td><b>{mad(r.total)}</b></td>{owner && <><td>{mad(r.ad_spend)}</td><td>{mad(r.cpa)}</td></>}</tr>)}
       {me.user.role !== "agent" && <tr><td><b>Total</b></td><td>{sum("confirmed")}</td><td>{sum("delivered")}</td><td>{sum("returned")}</td><td>{sum("on_the_way")}</td><td /><td>{mad(sum("commission"))}</td><td>{mad(sum("team_bonus"))}</td><td>{mad(sum("salary"))}</td><td><b>{mad(sum("total"))}</b></td></tr>}</tbody></table></div></>;
+}
+
+// ---------- Finance ----------
+const monthRange = (shift = 0): [string, string] => { const [y, m] = today().split("-").map(Number); const day = (d: Date) => d.toISOString().slice(0, 10);
+  return [day(new Date(Date.UTC(y, m - 1 + shift, 1))), day(new Date(Date.UTC(y, m + shift, 0)))]; };
+const newExpense = () => ({ id: 0, category: "production", amount: "", date: today(), note: "" });
+export function Finance({ brandId }: P) {
+  const [[from, to], setRange] = useState<[string, string]>(monthRange()); const [d, setD] = useState<any>(null);
+  const [f, setF] = useState<any>(newExpense()); const [err, setErr] = useState(""); const [formErr, setFormErr] = useState(""); const [busy, setBusy] = useState(false);
+  const req = React.useRef(0); // ignore une réponse arrivée après un changement de période ou de marque
+  const load = useCallback(() => { const n = ++req.current; setErr("");
+    return api(`/finance?brand_id=${brandId}&from=${from}&to=${to}`).then((x) => { if (n === req.current) setD(x); }).catch((x) => { if (n === req.current) { setD(null); setErr(x.message); } }); }, [brandId, from, to]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setF(newExpense()); setFormErr(""); }, [brandId]);
+  const set = (k: string, v: string) => setF((x: any) => ({ ...x, [k]: v }));
+  const save = async (e: React.FormEvent) => { e.preventDefault(); setFormErr(""); setBusy(true);
+    try { await api(f.id ? `/finance/expenses/${f.id}` : "/finance/expenses", { method: f.id ? "PUT" : "POST", body: { ...f, brand_id: brandId, amount: Number(f.amount) } });
+      setF({ ...newExpense(), category: f.category, date: f.date }); await load(); }
+    catch (x: any) { setFormErr(x.message); } finally { setBusy(false); } };
+  const del = async (x: any) => { if (!confirm(`Supprimer cette charge de ${mad(x.amount)} ?`)) return;
+    try { await api(`/finance/expenses/${x.id}`, { method: "DELETE" }); if (f.id === x.id) setF(newExpense()); load(); } catch (y: any) { setErr(y.message); } };
+  const s = d?.summary, label = (k: string) => EXPENSE_CATEGORIES.find((c) => c.key === k)?.label ?? k;
+  const presets: [string, [string, string]][] = [["Aujourd'hui", [today(), today()]], ["Ce mois", monthRange()], ["Mois dernier", monthRange(-1)]];
+  return <><Head t="Finance" s="Bénéfice = colis livrés − charges (TVA 20 % ajoutée aux ads)" />
+    <div className="row">{presets.map(([l, r]) => <button key={l} className={"btn sm" + (r[0] === from && r[1] === to ? " pri" : "")} onClick={() => setRange(r)}>{l}</button>)}
+      <input type="date" aria-label="Du" style={{ width: "auto" }} value={from} max={to} onChange={(e) => e.target.value && setRange([e.target.value, to])} />
+      <input type="date" aria-label="Au" style={{ width: "auto" }} value={to} min={from} onChange={(e) => e.target.value && setRange([from, e.target.value])} /></div>
+    {err && <div className="err">{err}</div>}
+    {s && <div className="stats">
+      <div className="card stat"><span className="sub">Encaissé</span><b>{mad(s.revenue)}</b><span className="sub">{d.delivered} colis livré{d.delivered > 1 ? "s" : ""}</span></div>
+      <div className="card stat"><span className="sub">Total des charges</span><b>{mad(s.charges)}</b><span className="sub">TVA ads comprise</span></div>
+      <div className="card stat"><span className="sub">Bénéfice</span><b style={{ color: s.profit < 0 ? "var(--bad)" : "var(--ok)" }}>{mad(s.profit)}</b><span className="sub">{s.margin == null ? "Aucune vente livrée" : `Marge ${s.margin} %`}</span></div></div>}
+    {s && <div className="card scroll"><b>Détail du calcul</b><table><tbody>
+      <tr><td>Encaissé sur les colis livrés</td><td className="num">{mad(s.revenue)}</td></tr>
+      {[["Production", s.production], ["Transport", s.transport], ["Ads (HT)", s.ads_ht], ["TVA 20 % sur les ads", s.ads_tva], ["Autre", s.other]].map(([l, v]) => <tr key={l}><td>{l}</td><td className="num">− {mad(v)}</td></tr>)}
+      <tr><td><b>Bénéfice</b></td><td className="num"><b>{mad(s.profit)}</b></td></tr></tbody></table></div>}
+    <form className="card" onSubmit={save}><b>{f.id ? "Modifier la charge" : "Ajouter une charge"}</b>{formErr && <div className="err">{formErr}</div>}
+      <div className="grid2">
+        <Field l="Type"><select value={f.category} onChange={(e) => set("category", e.target.value)}>{EXPENSE_CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</select></Field>
+        <Field l={f.category === "ads" ? "Montant hors TVA (MAD)" : "Montant (MAD)"}><input type="number" min={0.01} step="0.01" value={f.amount} onChange={(e) => set("amount", e.target.value)} required />
+          {f.category === "ads" && Number(f.amount) > 0 && <span className="sub">+ TVA {mad(adsTva(Number(f.amount)))} = {mad(expenseTotal("ads", Number(f.amount)))}</span>}</Field>
+        <Field l="Date"><input type="date" value={f.date} onChange={(e) => set("date", e.target.value)} required /></Field>
+        <Field l="Note (optionnel)"><input value={f.note} onChange={(e) => set("note", e.target.value)} /></Field></div>
+      <div className="row"><button className="btn pri" disabled={busy}>{busy ? "…" : f.id ? "Enregistrer" : "Ajouter"}</button>{!!f.id && <button type="button" className="btn" onClick={() => { setF(newExpense()); setFormErr(""); }}>Annuler</button>}</div></form>
+    {d && <div className="card scroll"><b>Charges de la période</b><table><thead><tr><th>Date</th><th>Type</th><th>Montant saisi</th><th>Coût total</th><th>Note</th><th /></tr></thead><tbody>
+      {d.expenses.map((x: any) => <tr key={x.id}><td>{x.date}</td><td>{label(x.category)}</td><td>{mad(x.amount)}</td><td><b>{mad(expenseTotal(x.category, x.amount))}</b></td><td>{x.note}</td>
+        <td><div className="row"><button className="btn sm" onClick={() => { setF({ ...x, amount: String(x.amount), note: x.note || "" }); setFormErr(""); }}>Modifier</button><button className="btn sm danger" onClick={() => del(x)}>Supprimer</button></div></td></tr>)}
+      {!d.expenses.length && <tr><td colSpan={6} className="sub">Aucune charge sur cette période.</td></tr>}</tbody></table></div>}</>;
 }
 
 // ---------- Paramètres ----------

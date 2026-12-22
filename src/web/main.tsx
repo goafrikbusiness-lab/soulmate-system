@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { api } from "./api.ts";
-import { NewOrder, Suivi, Leads, Stock, Weekly, BonLivraison, Settings, Account, Users } from "./pages.tsx";
+import { NewOrder, Suivi, Leads, Stock, Weekly, Finance, BonLivraison, Settings, Account, Users } from "./pages.tsx";
 import { SECTIONS, ROLE_LABEL } from "../shared/access.ts";
 
 type Me = { user: { id: number; name: string; role: string; pages: string[] }; brands: any[]; agents: any[] };
@@ -42,7 +42,7 @@ function App() {
     <main className="main">
       <div className="head"><div /><select style={{ width: "auto" }} value={brandId} onChange={(e) => setBrandId(Number(e.target.value))}>{me.brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
       {cur === "new" && <NewOrder {...ctx} />}{cur === "leads" && <Leads {...ctx} />}{cur === "suivi" && <Suivi {...ctx} />}
-      {cur === "bl" && <BonLivraison {...ctx} />}{cur === "weekly" && <Weekly {...ctx} />}{cur === "stock" && <Stock {...ctx} />}{cur === "settings" && <Settings {...ctx} />}
+      {cur === "bl" && <BonLivraison {...ctx} />}{cur === "weekly" && <Weekly {...ctx} />}{cur === "finance" && <Finance {...ctx} />}{cur === "stock" && <Stock {...ctx} />}{cur === "settings" && <Settings {...ctx} />}
       {cur === "users" && <Users {...ctx} />}{cur === "account" && <Account {...ctx} />}
     </main></div>;
 }

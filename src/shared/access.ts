@@ -5,6 +5,7 @@ export const SECTIONS = [
   { key: "suivi", label: "Suivi des commandes" },
   { key: "bl", label: "Bon de livraison" },
   { key: "weekly", label: "Rapport hebdomadaire" },
+  { key: "finance", label: "Finance" },
   { key: "stock", label: "Stock" },
   { key: "settings", label: "Paramètres (Ozon, YouCan)" },
 ] as const;
@@ -43,6 +44,7 @@ export function routeSections(method: string, path: string): string[] | null {
   if (p.startsWith("/articles")) return ["stock"];
   if (p.startsWith("/leads")) return ["leads"];
   if (p.startsWith("/delivery-notes")) return ["bl"];
+  if (p === "/finance" || p.startsWith("/finance/")) return ["finance"];
   if (p === "/weekly" || p === "/daily-report") return ["weekly"];
   return ["users"]; // route inconnue : owner seulement, par prudence
 }
