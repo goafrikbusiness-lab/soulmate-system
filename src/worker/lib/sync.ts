@@ -29,9 +29,19 @@ export async function syncOzon(env: Env) {
       .bind(st === "return_received" ? o.status : st, raw, new Date().toISOString(), JSON.stringify(history), delivered ?? null, ret ?? null, o.id).run();
     if (st !== o.status && o.youcan_order_id) await enqueueYoucan(env.DB, o.brand_id, o.youcan_order_id, st === "return_received" ? "returned" : st, o.tracking_code);
     if (st === "delivered") await onDelivered(env, o);
-    if (st === "return_received") await receiveReturn(env.DB, o.id, today);
+    if (st === "return_received") {
+      // Retour reçu avant le dernier comptage du stock (date des Arrivages) : la pièce est déjà comptée, on ne la rajoute pas.
+      const day = find((s) => s === "return_received")?.date ?? today, counted = await countedOn(env, o.brand_id);
+      if (counted && day <= counted) await env.DB.prepare("UPDATE orders SET return_received_at=?, status='return_received' WHERE id=? AND return_received_at IS NULL").bind(day, o.id).run();
+      else await receiveReturn(env.DB, o.id, today);
+    }
   }
   await env.DB.prepare("INSERT INTO app_settings (key,value) VALUES ('last_ozon_sync',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(new Date().toISOString()).run();
+}
+
+async function countedOn(env: Env, brandId: number): Promise<string | null> {
+  const r = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind(`arrivals:${brandId}`).first<any>();
+  try { return JSON.parse(r?.value ?? "null")?.date ?? null; } catch { return null; }
 }
 
 async function onDelivered(env: Env, o: any) {
