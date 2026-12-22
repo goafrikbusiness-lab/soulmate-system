@@ -6,7 +6,7 @@ import { ozonCall, ozonCities, deepFind } from "./lib/ozon.ts";
 import { reserve, release, movement, receiveReturn, type Line } from "./lib/stock.ts";
 import { syncOzon, freezeWeek } from "./lib/sync.ts";
 import { allowedSections, routeSections, cleanSections, ROLES } from "../shared/access.ts";
-import { financeSummary, isExpenseCategory } from "../shared/finance.ts";
+import { financeSummary, articleProfits, isExpenseCategory } from "../shared/finance.ts";
 import { getToken, fetchOrder, parseOrder, signatureOk, saveTokens, enqueueYoucan, processYoucanQueue } from "./lib/youcan.ts";
 
 type U = { id: number; name: string; role: "owner" | "admin" | "office" | "agent"; brands: number[]; pages: string[] };
@@ -431,31 +431,48 @@ app.get("/api/weekly", async (c) => {
 // ---------- Finance : encaissé (automatique) − charges (saisies à la main) ----------
 // La table est aussi créée ici : la page marche même si la migration 0004 n'a pas encore été appliquée.
 const ensureExpenses = (env: Env) => env.DB.batch([
-  env.DB.prepare("CREATE TABLE IF NOT EXISTS expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, date TEXT NOT NULL, note TEXT, created_by INTEGER, created_at TEXT DEFAULT (datetime('now')))"),
+  env.DB.prepare("CREATE TABLE IF NOT EXISTS expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL, category TEXT NOT NULL, amount REAL NOT NULL, usd REAL, rate REAL, article_ids TEXT, date TEXT NOT NULL, note TEXT, created_by INTEGER, created_at TEXT DEFAULT (datetime('now')))"),
   env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_expenses_brand_date ON expenses (brand_id, date)")]);
 const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
-function expenseFields(b: any) {
-  const amount = Math.round(Number(b.amount) * 100) / 100;
+async function expenseFields(env: Env, brandId: number, b: any) {
+  const r2 = (n: number) => Math.round(n * 100) / 100, usd = b.currency === "USD" ? r2(Number(b.amount)) : null, rate = usd != null ? Number(b.rate) : null;
+  if (rate != null && !(rate > 0 && rate < 1000)) return { error: "Taux du dollar invalide" };
+  const amount = r2(usd != null ? usd * rate! : Number(b.amount));
   if (!isExpenseCategory(b.category)) return { error: "Type de charge invalide" };
   if (!Number.isFinite(amount) || amount <= 0) return { error: "Montant invalide" };
   if (!isDay(b.date)) return { error: "Date invalide" };
-  return { category: b.category as string, amount, date: b.date as string, note: String(b.note ?? "").trim() || null };
+  const ids = [...new Set((Array.isArray(b.article_ids) ? b.article_ids : []).map(Number))] as number[];
+  if (ids.length) {
+    const own = new Set((await env.DB.prepare("SELECT id FROM articles WHERE brand_id=?").bind(brandId).all<any>()).results.map((x) => x.id));
+    if (ids.some((x) => !own.has(x))) return { error: "Article inconnu" };
+  }
+  return { values: [b.category, amount, usd, rate, ids.length ? JSON.stringify(ids) : null, b.date, String(b.note ?? "").trim() || null] };
 }
 app.get("/api/finance", async (c) => {
   const brandId = Number(c.req.query("brand_id")), from = c.req.query("from"), to = c.req.query("to");
   if (!brandOk(c.get("user"), brandId)) return c.json({ error: "Non autorisé" }, 403);
   if (!isDay(from) || !isDay(to) || from > to) return c.json({ error: "Période invalide" }, 400);
   await ensureExpenses(c.env);
-  const sales = await c.env.DB.prepare("SELECT COUNT(*) n, COALESCE(SUM(COALESCE(amount_paid,cod_amount,0)),0) s FROM orders WHERE brand_id=? AND status='delivered' AND deleted_at IS NULL AND delivery_date BETWEEN ? AND ?").bind(brandId, from, to).first<any>();
-  const expenses = (await c.env.DB.prepare("SELECT id,category,amount,date,note FROM expenses WHERE brand_id=? AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC").bind(brandId, from, to).all<any>()).results;
+  const q = async (sql: string, ...x: any[]) => (await c.env.DB.prepare(sql).bind(brandId, ...x).all<any>()).results;
+  const [sent, delivered, exp, arts] = await Promise.all([
+    q("SELECT items_json FROM orders WHERE brand_id=? AND deleted_at IS NULL AND order_date BETWEEN ? AND ?", from, to),
+    q("SELECT items_json, COALESCE(amount_paid,cod_amount,0) paid FROM orders WHERE brand_id=? AND status='delivered' AND deleted_at IS NULL AND delivery_date BETWEEN ? AND ?", from, to),
+    q("SELECT id,category,amount,usd,rate,article_ids,date,note FROM expenses WHERE brand_id=? AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC", from, to),
+    q("SELECT id,code,style,colour,archived_at FROM articles WHERE brand_id=? ORDER BY code")]);
+  const items = (o: any) => JSON.parse(o.items_json || "[]") as Line[];
+  const expenses = exp.map((e) => ({ ...e, article_ids: e.article_ids ? (JSON.parse(e.article_ids) as number[]) : [] }));
   const by: Record<string, number> = {}; for (const e of expenses) by[e.category] = (by[e.category] || 0) + e.amount;
-  return c.json({ delivered: sales.n, summary: financeSummary(sales.s, by), expenses });
+  const rows = articleProfits(arts.filter((a) => !a.archived_at).map((a) => a.id), sent.map(items), delivered.map((o) => ({ items: items(o), paid: o.paid })), expenses);
+  const info = new Map(arts.map((a) => [a.id, a]));
+  return c.json({ delivered: delivered.length, summary: financeSummary(delivered.reduce((s, o) => s + o.paid, 0), by), expenses,
+    articles: arts.map((a) => ({ id: a.id, code: a.code, name: [a.style, a.colour].filter(Boolean).join(" "), archived: !!a.archived_at })),
+    by_article: rows.map((r) => ({ ...r, code: r.id ? info.get(r.id)?.code ?? "?" : "Non réparti", name: [info.get(r.id)?.style, info.get(r.id)?.colour].filter(Boolean).join(" ") })) });
 });
 app.post("/api/finance/expenses", async (c) => {
   const u = c.get("user"), b = await c.req.json(), brandId = Number(b.brand_id); if (!brandId || !brandOk(u, brandId)) return c.json({ error: "Non autorisé" }, 403);
-  const f = expenseFields(b); if ("error" in f) return c.json({ error: f.error }, 400);
+  const f = await expenseFields(c.env, brandId, b); if (!f.values) return c.json({ error: f.error }, 400);
   await ensureExpenses(c.env);
-  await c.env.DB.prepare("INSERT INTO expenses (brand_id,category,amount,date,note,created_by) VALUES (?,?,?,?,?,?)").bind(brandId, f.category, f.amount, f.date, f.note, u.id).run();
+  await c.env.DB.prepare("INSERT INTO expenses (brand_id,category,amount,usd,rate,article_ids,date,note,created_by) VALUES (?,?,?,?,?,?,?,?,?)").bind(brandId, ...f.values, u.id).run();
   return c.json({ ok: true });
 });
 async function ownExpense(c: any) {
@@ -465,8 +482,8 @@ async function ownExpense(c: any) {
 }
 app.put("/api/finance/expenses/:id", async (c) => {
   const e = await ownExpense(c); if (!e) return c.json({ error: "Charge introuvable" }, 404);
-  const f = expenseFields(await c.req.json()); if ("error" in f) return c.json({ error: f.error }, 400);
-  await c.env.DB.prepare("UPDATE expenses SET category=?, amount=?, date=?, note=? WHERE id=?").bind(f.category, f.amount, f.date, f.note, e.id).run();
+  const f = await expenseFields(c.env, e.brand_id, await c.req.json()); if (!f.values) return c.json({ error: f.error }, 400);
+  await c.env.DB.prepare("UPDATE expenses SET category=?, amount=?, usd=?, rate=?, article_ids=?, date=?, note=? WHERE id=?").bind(...f.values, e.id).run();
   return c.json({ ok: true });
 });
 app.delete("/api/finance/expenses/:id", async (c) => {

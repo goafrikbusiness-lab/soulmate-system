@@ -260,7 +260,10 @@ export function Weekly({ me, brandId }: P) {
 // ---------- Finance ----------
 const monthRange = (shift = 0): [string, string] => { const [y, m] = today().split("-").map(Number); const day = (d: Date) => d.toISOString().slice(0, 10);
   return [day(new Date(Date.UTC(y, m - 1 + shift, 1))), day(new Date(Date.UTC(y, m + shift, 0)))]; };
-const newExpense = () => ({ id: 0, category: "production", amount: "", date: today(), note: "" });
+const weekRange = (shift = 0): [string, string] => { const t = new Date(today() + "T00:00:00Z"), day = (n: number) => new Date(t.getTime() + n * 864e5).toISOString().slice(0, 10), s = -t.getUTCDay() + shift * 7;
+  return [day(s), day(s + 6)]; }; // Dim→Sam, comme le rapport hebdomadaire
+const savedRate = () => { try { return localStorage.getItem("usd_rate") || ""; } catch { return ""; } };
+const newExpense = () => ({ id: 0, category: "ads", currency: "MAD", rate: savedRate(), amount: "", article_ids: [] as number[], date: today(), note: "" });
 export function Finance({ brandId }: P) {
   const [[from, to], setRange] = useState<[string, string]>(monthRange()); const [d, setD] = useState<any>(null);
   const [f, setF] = useState<any>(newExpense()); const [err, setErr] = useState(""); const [formErr, setFormErr] = useState(""); const [busy, setBusy] = useState(false);
@@ -271,13 +274,16 @@ export function Finance({ brandId }: P) {
   useEffect(() => { setF(newExpense()); setFormErr(""); }, [brandId]);
   const set = (k: string, v: string) => setF((x: any) => ({ ...x, [k]: v }));
   const save = async (e: React.FormEvent) => { e.preventDefault(); setFormErr(""); setBusy(true);
-    try { await api(f.id ? `/finance/expenses/${f.id}` : "/finance/expenses", { method: f.id ? "PUT" : "POST", body: { ...f, brand_id: brandId, amount: Number(f.amount) } });
-      setF({ ...newExpense(), category: f.category, date: f.date }); await load(); }
+    try { await api(f.id ? `/finance/expenses/${f.id}` : "/finance/expenses", { method: f.id ? "PUT" : "POST", body: { ...f, brand_id: brandId, amount: Number(f.amount), rate: Number(f.rate) } });
+      if (f.currency === "USD") try { localStorage.setItem("usd_rate", String(f.rate)); } catch { /* stockage indisponible */ }
+      setF({ ...newExpense(), category: f.category, currency: f.currency, date: f.date }); await load(); }
     catch (x: any) { setFormErr(x.message); } finally { setBusy(false); } };
   const del = async (x: any) => { if (!confirm(`Supprimer cette charge de ${mad(x.amount)} ?`)) return;
     try { await api(`/finance/expenses/${x.id}`, { method: "DELETE" }); if (f.id === x.id) setF(newExpense()); load(); } catch (y: any) { setErr(y.message); } };
+  const inMad = Math.round(Number(f.amount) * (f.currency === "USD" ? Number(f.rate) : 1) * 100) / 100;
+  const codeOf = (id: number) => d?.articles.find((a: any) => a.id === id)?.code ?? "?";
   const s = d?.summary, label = (k: string) => EXPENSE_CATEGORIES.find((c) => c.key === k)?.label ?? k;
-  const presets: [string, [string, string]][] = [["Aujourd'hui", [today(), today()]], ["Ce mois", monthRange()], ["Mois dernier", monthRange(-1)]];
+  const presets: [string, [string, string]][] = [["Aujourd'hui", [today(), today()]], ["Cette semaine", weekRange()], ["Semaine dernière", weekRange(-1)], ["Ce mois", monthRange()], ["Mois dernier", monthRange(-1)]];
   return <><Head t="Finance" s="Bénéfice = colis livrés − charges (TVA 20 % ajoutée aux ads)" />
     <div className="row">{presets.map(([l, r]) => <button key={l} className={"btn sm" + (r[0] === from && r[1] === to ? " pri" : "")} onClick={() => setRange(r)}>{l}</button>)}
       <input type="date" aria-label="Du" style={{ width: "auto" }} value={from} max={to} onChange={(e) => e.target.value && setRange([e.target.value, to])} />
@@ -289,20 +295,41 @@ export function Finance({ brandId }: P) {
       <div className="card stat"><span className="sub">Bénéfice</span><b style={{ color: s.profit < 0 ? "var(--bad)" : "var(--ok)" }}>{mad(s.profit)}</b><span className="sub">{s.margin == null ? "Aucune vente livrée" : `Marge ${s.margin} %`}</span></div></div>}
     {s && <div className="card scroll"><b>Détail du calcul</b><table><tbody>
       <tr><td>Encaissé sur les colis livrés</td><td className="num">{mad(s.revenue)}</td></tr>
-      {[["Production", s.production], ["Transport", s.transport], ["Ads (HT)", s.ads_ht], ["TVA 20 % sur les ads", s.ads_tva], ["Autre", s.other]].map(([l, v]) => <tr key={l}><td>{l}</td><td className="num">− {mad(v)}</td></tr>)}
+      {[["Production", s.production], ["Transport", s.transport], ["Emballage", s.packaging], ["Ads (HT)", s.ads_ht], ["TVA 20 % sur les ads", s.ads_tva], ["Autre", s.other]].map(([l, v]) => <tr key={l}><td>{l}</td><td className="num">− {mad(v)}</td></tr>)}
       <tr><td><b>Bénéfice</b></td><td className="num"><b>{mad(s.profit)}</b></td></tr></tbody></table></div>}
+    {d && <ArticleProfits rows={d.by_article} s={s} />}
     <form className="card" onSubmit={save}><b>{f.id ? "Modifier la charge" : "Ajouter une charge"}</b>{formErr && <div className="err">{formErr}</div>}
       <div className="grid2">
         <Field l="Type"><select value={f.category} onChange={(e) => set("category", e.target.value)}>{EXPENSE_CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</select></Field>
-        <Field l={f.category === "ads" ? "Montant hors TVA (MAD)" : "Montant (MAD)"}><input type="number" min={0.01} step="0.01" value={f.amount} onChange={(e) => set("amount", e.target.value)} required />
-          {f.category === "ads" && Number(f.amount) > 0 && <span className="sub">+ TVA {mad(adsTva(Number(f.amount)))} = {mad(expenseTotal("ads", Number(f.amount)))}</span>}</Field>
+        <Field l={f.category === "ads" ? "Montant hors TVA" : "Montant"}><div className="row" style={{ flexWrap: "nowrap" }}><input type="number" min={0.01} step="0.01" value={f.amount} onChange={(e) => set("amount", e.target.value)} required />
+          <select aria-label="Devise" style={{ width: 100 }} value={f.currency} onChange={(e) => set("currency", e.target.value)}><option value="MAD">MAD</option><option value="USD">USD</option></select></div>
+          {inMad > 0 && (f.category === "ads" || f.currency === "USD") && <span className="sub">{mad(inMad)}{f.category === "ads" && <> + TVA {mad(adsTva(inMad))} = {mad(expenseTotal("ads", inMad))}</>}</span>}</Field>
+        {f.currency === "USD" && <Field l="Taux : 1 USD = ? MAD"><input type="number" min={0.01} step="any" value={f.rate} onChange={(e) => set("rate", e.target.value)} required /></Field>}
         <Field l="Date"><input type="date" value={f.date} onChange={(e) => set("date", e.target.value)} required /></Field>
         <Field l="Note (optionnel)"><input value={f.note} onChange={(e) => set("note", e.target.value)} /></Field></div>
+      <div className="f"><label>Articles concernés</label><div className="row">
+        <button type="button" className={"btn sm" + (f.article_ids.length ? "" : " pri")} onClick={() => setF({ ...f, article_ids: [] })}>Tous</button>
+        {(d?.articles || []).filter((a: any) => !a.archived || f.article_ids.includes(a.id)).map((a: any) => { const on = f.article_ids.includes(a.id); return <button type="button" key={a.id} title={a.name} aria-pressed={on} className={"btn sm" + (on ? " pri" : "")}
+          onClick={() => setF({ ...f, article_ids: on ? f.article_ids.filter((x: number) => x !== a.id) : [...f.article_ids, a.id] })}>{a.code}</button>; })}</div>
+        <span className="sub">La charge est partagée entre ces articles selon les pièces sorties sur la période affichée.</span></div>
       <div className="row"><button className="btn pri" disabled={busy}>{busy ? "…" : f.id ? "Enregistrer" : "Ajouter"}</button>{!!f.id && <button type="button" className="btn" onClick={() => { setF(newExpense()); setFormErr(""); }}>Annuler</button>}</div></form>
-    {d && <div className="card scroll"><b>Charges de la période</b><table><thead><tr><th>Date</th><th>Type</th><th>Montant saisi</th><th>Coût total</th><th>Note</th><th /></tr></thead><tbody>
-      {d.expenses.map((x: any) => <tr key={x.id}><td>{x.date}</td><td>{label(x.category)}</td><td>{mad(x.amount)}</td><td><b>{mad(expenseTotal(x.category, x.amount))}</b></td><td>{x.note}</td>
-        <td><div className="row"><button className="btn sm" onClick={() => { setF({ ...x, amount: String(x.amount), note: x.note || "" }); setFormErr(""); }}>Modifier</button><button className="btn sm danger" onClick={() => del(x)}>Supprimer</button></div></td></tr>)}
-      {!d.expenses.length && <tr><td colSpan={6} className="sub">Aucune charge sur cette période.</td></tr>}</tbody></table></div>}</>;
+    {d && <div className="card scroll"><b>Charges de la période</b><table><thead><tr><th>Date</th><th>Type</th><th>Articles</th><th>Montant saisi</th><th>Coût total</th><th>Note</th><th /></tr></thead><tbody>
+      {d.expenses.map((x: any) => <tr key={x.id}><td>{x.date}</td><td>{label(x.category)}</td><td>{x.article_ids.length ? x.article_ids.map(codeOf).join(", ") : "Tous"}</td><td>{mad(x.amount)}{x.usd != null && <div className="sub">{x.usd} USD × {x.rate}</div>}</td><td><b>{mad(expenseTotal(x.category, x.amount))}</b></td><td>{x.note}</td>
+        <td><div className="row"><button className="btn sm" onClick={() => { setF({ ...x, currency: x.usd != null ? "USD" : "MAD", amount: String(x.usd ?? x.amount), rate: x.rate != null ? String(x.rate) : savedRate(), note: x.note || "" }); setFormErr(""); }}>Modifier</button><button className="btn sm danger" onClick={() => del(x)}>Supprimer</button></div></td></tr>)}
+      {!d.expenses.length && <tr><td colSpan={7} className="sub">Aucune charge sur cette période.</td></tr>}</tbody></table></div>}</>;
+}
+
+/** Une ligne par article : pièces sorties / livrées, part de chaque charge, coût et bénéfice. */
+function ArticleProfits({ rows, s }: { rows: any[]; s: any }) {
+  const per = (x: number, n: number) => (n ? mad(x / n) : "—"), sum = (k: string) => rows.reduce((t, r) => t + r[k], 0), sent = sum("sent"), delivered = sum("delivered");
+  const cats: [string, string, number][] = [["ads", "Ads + TVA", s.ads_ttc], ["transport", "Transport", s.transport], ["packaging", "Emballage", s.packaging], ["production", "Production", s.production], ["other", "Autre", s.other]];
+  const profit = (n: number) => <b style={{ color: n < 0 ? "var(--bad)" : "var(--ok)" }}>{mad(n)}</b>;
+  return <div className="card scroll"><b>Bénéfice par article</b><span className="sub">Sorties = pièces commandées sur la période. Livrées = pièces livrées sur la période.</span>
+    <table className="nums"><thead><tr><th>Article</th><th>Sorties</th><th>Livrées</th><th>Encaissé</th>{cats.map(([k, l]) => <th key={k}>{l}</th>)}<th>Total charges</th><th>Coût / sortie</th><th>Coût / livrée</th><th>Bénéfice</th><th>Bénéfice / livrée</th></tr></thead><tbody>
+      {rows.map((r) => <tr key={r.id}><td><b>{r.code}</b>{r.name && <div className="sub">{r.name}</div>}</td><td>{r.sent}</td><td>{r.delivered}</td><td>{mad(r.revenue)}</td>{cats.map(([k]) => <td key={k}>{mad(r.costs[k] || 0)}</td>)}
+        <td><b>{mad(r.charges)}</b></td><td>{per(r.charges, r.sent)}</td><td>{per(r.charges, r.delivered)}</td><td>{profit(r.profit)}</td><td>{per(r.profit, r.delivered)}</td></tr>)}
+      <tr><td><b>Total</b></td><td><b>{sent}</b></td><td><b>{delivered}</b></td><td><b>{mad(s.revenue)}</b></td>{cats.map(([k, , v]) => <td key={k}><b>{mad(v)}</b></td>)}
+        <td><b>{mad(s.charges)}</b></td><td><b>{per(s.charges, sent)}</b></td><td><b>{per(s.charges, delivered)}</b></td><td>{profit(s.profit)}</td><td><b>{per(s.profit, delivered)}</b></td></tr></tbody></table></div>;
 }
 
 // ---------- Paramètres ----------

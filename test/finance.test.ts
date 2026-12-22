@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { financeSummary, expenseTotal } from "../src/shared/finance.ts";
+import { financeSummary, expenseTotal, articleProfits } from "../src/shared/finance.ts";
 import { allowedSections, routeSections } from "../src/shared/access.ts";
 
 test("bénéfice : TVA 20 % sur les ads uniquement", () => {
@@ -18,4 +18,17 @@ test("Finance : owner par défaut, les autres seulement si l'owner coche la sect
   assert.deepEqual(routeSections("DELETE", "/api/finance/expenses/3"), ["finance"]);
   assert.ok(allowedSections("owner", null).includes("finance"));
   for (const r of ["admin", "office", "agent"]) assert.ok(!allowedSections(r, null).includes("finance"));
+});
+
+test("par article : charge commune partagée selon les pièces sorties", () => {
+  const it = (article_id: number, qty = 1) => ({ article_id, qty });
+  const rows = articleProfits([1, 2, 3], [[it(1, 3)], [it(2)]], [{ items: [it(1), it(2)], paid: 300 }], [
+    { category: "ads", amount: 100 }, { category: "transport", amount: 30, article_ids: [2] }]);
+  const [a, b, c] = rows;
+  assert.equal(a.costs.ads, 90); assert.equal(b.costs.ads, 30); assert.equal(c.charges, 0); // 120 TTC, 3 pièces contre 1
+  assert.equal(b.costs.transport, 30); assert.equal(a.profit, 60); assert.equal(b.profit, 90);
+});
+test("par article : rien de sorti => ligne « non réparti », total conservé", () => {
+  const rows = articleProfits([1], [], [], [{ category: "other", amount: 50 }]);
+  assert.equal(rows.find((r) => r.id === 0)?.profit, -50); assert.equal(rows.find((r) => r.id === 1)?.profit, 0);
 });

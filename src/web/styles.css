@@ -71,3 +71,4 @@ details summary{cursor:pointer;color:var(--muted)}
 /* Page Finance */
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px}
 .stat{gap:4px;padding:18px 20px}.stat b{font:500 24px/1.25 var(--serif)}.num{text-align:right;white-space:nowrap}
+.nums td:not(:first-child),.nums th:not(:first-child){text-align:right}.nums td:not(:first-child){white-space:nowrap}
