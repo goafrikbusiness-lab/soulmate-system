@@ -1,9 +1,8 @@
 import { mapOzonStatus, isReturnLike, commissionFor, todayMA, weekStartSunday, weekRanges, deliveryRate } from "./rules.ts";
 import { ozonCall, deepFind } from "./ozon.ts";
+import { parseTracking } from "./tracking.ts";
 import { receiveReturn } from "./stock.ts";
 import { enqueueYoucan } from "./youcan.ts";
-
-const dayOf = (s?: string) => (s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : undefined);
 
 /** Sync Ozon (toutes les 10 min). Max 40 colis/passage (limite de sous-requêtes Workers), les plus anciennement vérifiés d'abord. */
 export async function syncOzon(env: Env) {
@@ -18,15 +17,14 @@ export async function syncOzon(env: Env) {
     const r = await ozonCall(o, "tracking", { "tracking-number": o.tracking_code }, env.ENCRYPTION_KEY);
     await env.DB.prepare("UPDATE orders SET last_sync_at=? WHERE id=?").bind(new Date().toISOString(), o.id).run();
     if (!r.ok) continue;
-    const raw = String(deepFind(r.json, ["statut", "status", "last-status"]) ?? "");
+    const { raw, events, history } = parseTracking(r.json);
     if (!raw) continue;
-    const history: any[] = [].concat(deepFind(r.json, ["history", "historique"]) ?? []) as any[];
     const st = mapOzonStatus(raw);
     if (st === o.status && raw === o.ozon_status_raw) continue; // ne rien changer si rien n'a changé
     // Dates : livraison = jour du « Livré » dans l'historique ; retour = 1er statut retour/refus/annulation, jamais déplacé.
-    const find = (pred: (s: string) => boolean) => history.map((h) => ({ s: String(h?.STATUT ?? h?.status ?? h?.statut ?? ""), d: dayOf(String(h?.DATE ?? h?.date ?? h?.created_at ?? "")) })).find((h) => pred(mapOzonStatus(h.s)) && h.d);
-    const delivered = st === "delivered" ? (find((s) => s === "delivered")?.d ?? today) : undefined;
-    const ret = isReturnLike(st) && !o.returned_at ? (find(isReturnLike)?.d ?? today) : undefined;
+    const find = (pred: (s: string) => boolean) => events.find((h) => pred(mapOzonStatus(h.status)) && h.date);
+    const delivered = st === "delivered" ? (find((s) => s === "delivered")?.date ?? today) : undefined;
+    const ret = isReturnLike(st) && !o.returned_at ? (find(isReturnLike)?.date ?? today) : undefined;
     await env.DB.prepare("UPDATE orders SET status=?, ozon_status_raw=?, status_changed_at=?, ozon_history_json=?, delivery_date=COALESCE(?,delivery_date), returned_at=COALESCE(returned_at,?) WHERE id=?")
       .bind(st === "return_received" ? o.status : st, raw, new Date().toISOString(), JSON.stringify(history), delivered ?? null, ret ?? null, o.id).run();
     if (st !== o.status && o.youcan_order_id) await enqueueYoucan(env.DB, o.brand_id, o.youcan_order_id, st === "return_received" ? "returned" : st, o.tracking_code);
